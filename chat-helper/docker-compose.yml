@@ -1,0 +1,75 @@
+services:
+  bot:
+    build: .
+    restart: on-failure   # «Выключить» в панели владельца действительно остановит бот; сбой — перезапустит
+    stop_grace_period: 45s
+    env_file: .env
+    security_opt:
+      - no-new-privileges:true      # процесс в контейнере не может повысить права
+    cap_drop:
+      - ALL                         # боту не нужны привилегии Linux
+    environment:
+      GIGAAM_URL: http://stt:9000
+      DB_PATH: /data/bot.db
+      GIFS_DIR: /data/gifs      # локальные гифки (python tools/fetch_gifukai.py --out data/gifs); нет папки — гифки берутся из API
+      # MODE (polling | webhook), WEBHOOK_URL и WEBHOOK_SECRET берутся из .env; без домена используйте polling
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:8080:8080"   # наружу — только через Caddy/nginx с HTTPS
+    # Живость: GET /healthz проверяет БД, очередь обновлений и фоновые задачи (наружу через Caddy не публикуется).
+    # Docker сам не перезапускает unhealthy-контейнер: статус виден в `docker compose ps`, а перезапуск — через autoheal или мониторинг.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/healthz' % os.environ.get('PORT','8080'), timeout=4)"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 90s
+
+  # PostgreSQL: включается профилем `pg` (docker compose --profile pg up -d), пока бот работает на SQLite — не мешает.
+  # Порты наружу не публикуются: бот ходит по внутренней сети по имени `postgres`. Пароль — POSTGRES_PASSWORD в .env.
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["pg"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DB: chat
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chat -d chat"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # HTTPS-прокси для Mini App капчи; наружу отдаёт только /captcha и /webapp
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      bot:
+        condition: service_started
+    ports:
+      - "80:80"
+      - "8444:8444"
+      - "443:443"
+      - "88:88"       # webhook Telegram
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  # Локальный STT (faster-whisper base int8), протокол GigaAM: POST /transcribe c PCM s16le 16k mono
+  stt:
+    build: ./stt
+    restart: unless-stopped
+    mem_limit: 900m
+    volumes:
+      - ./stt-cache:/root/.cache/huggingface
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
