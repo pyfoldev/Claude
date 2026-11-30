@@ -22,7 +22,7 @@ fun OfflineSettings(vm: AppVM) {
     for (s in Offline.ALL) {
         val ready = Offline.ready(ctx, s); val pr = Offline.progress[s.id]
         val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) Offline.importFile(ctx, s, uri) }
-        Row3(if (s.id != "phone") Icons.Outlined.Chat else Icons.Outlined.PhoneAndroid, s.title,
+        Row3(if (s.id == "phone") Icons.Outlined.PhoneAndroid else if (s.id == "bio") Icons.Outlined.Shield else Icons.Outlined.Chat, s.title,
             when { pr != null -> "Загрузка ${(pr * 100).toInt()}%"; ready -> "Готово · ${Offline.sizeMb(ctx, s)} МБ"; else -> "Не загружено · ~${s.size / 1_000_000} МБ" },
             trailing = {
                 Row {
@@ -30,7 +30,7 @@ fun OfflineSettings(vm: AppVM) {
                     else {
                         if (!ready) TextButton({ Offline.download(ctx, vm.store, s) }) { Text("Скачать", color = C.onContainer) }
                         else TextButton({ Offline.delete(ctx, s) }) { Text("Удалить", color = C.dim) }
-                        if (s.id == "phone") TextButton({ pick.launch(arrayOf("*/*")) }) { Text("Файл…", color = C.onContainer) }
+                        if (s.id == "phone" || s.id == "bio") TextButton({ pick.launch(arrayOf("*/*")) }) { Text("Файл…", color = C.onContainer) }
                     }
                 }
             })

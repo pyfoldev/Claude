@@ -43,9 +43,7 @@ class Yamnet(ctx: Context) {
     private val interp: org.tensorflow.lite.Interpreter
     private val out = Array(1) { FloatArray(521) }
     init {
-        val fd = ctx.assets.openFd("yamnet.tflite")
-        val map = FileInputStream(fd.fileDescriptor).channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.declaredLength)
-        interp = org.tensorflow.lite.Interpreter(map, org.tensorflow.lite.Interpreter.Options().setNumThreads(2))
+        interp = org.tensorflow.lite.Interpreter(ModelFiles.direct(ctx, "yamnet.tflite"), org.tensorflow.lite.Interpreter.Options().setNumThreads(2))
     }
     fun scores(w: FloatArray): FloatArray { interp.run(w, out); return out[0] }
     fun close() = runCatching { interp.close() }

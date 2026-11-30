@@ -240,8 +240,8 @@ fun BioEnrollRows(vm: AppVM) {
         title = { Text(if (manage == "voice") "Голос" else "Лицо", color = C.text) },
         confirmButton = { TextButton({ dlg = manage; manage = "" }) { Text("Перезаписать", color = C.onContainer) } },
         dismissButton = { TextButton({ BioVault.clear(app, manage); vm.refreshBio(); manage = "" }) { Text("Удалить", color = C.dim) } })
-    Row3(Icons.Outlined.RecordVoiceOver, "Голос", if (vm.hasVoice) "Записан" else "Не записан", onClick = { if (vm.hasVoice) manage = "voice" else dlg = "voice" }) { Icon(Icons.Outlined.ChevronRight, null, tint = C.dim) }
-    Row3(Icons.Outlined.Face, "Лицо", if (vm.hasFace) "Записано" else "Не записано", onClick = { if (vm.hasFace) manage = "face" else dlg = "face" }) { Icon(Icons.Outlined.ChevronRight, null, tint = C.dim) }
+    Row3(Icons.Outlined.RecordVoiceOver, "Голос", if (vm.hasVoice) "Записан" else "Не записан", onClick = { if (vm.hasVoice) manage = "voice" else if (!ModelFiles.has(app, "redimnet2_b2.onnx")) vm.toast = ModelFiles.missingMessage("redimnet2_b2.onnx") else dlg = "voice" }) { Icon(Icons.Outlined.ChevronRight, null, tint = C.dim) }
+    Row3(Icons.Outlined.Face, "Лицо", if (vm.hasFace) "Записано" else "Не записано", onClick = { if (vm.hasFace) manage = "face" else if (!ModelFiles.has(app, "mobilefacenet.onnx") || !ModelFiles.has(app, "blaze_face_short_range.tflite")) vm.toast = ModelFiles.missingMessage("mobilefacenet.onnx") else dlg = "face" }) { Icon(Icons.Outlined.ChevronRight, null, tint = C.dim) }
 }
 
 /** Единый раздел «Защита и вызов»: голос, лицо, проверка, хлопок, жест. */
@@ -250,17 +250,18 @@ fun BioSettings(vm: AppVM) {
     val ctx = LocalContext.current
     val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) vm.updGestureWake(true) else vm.toast = "Нужен доступ к камере" }
     val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) vm.updClapWake(true) else vm.toast = "Нужен доступ к микрофону" }
+    val need: (List<String>, () -> Unit) -> Unit = { names, go -> val miss = names.firstOrNull { !ModelFiles.has(ctx, it) }; if (miss != null) vm.toast = ModelFiles.missingMessage(miss) else go() }
     BioEnrollRows(vm)
     if (vm.hasVoice || vm.hasFace) {
         SwitchRow(Icons.Outlined.VerifiedUser, "Проверять перед сеансом", null, vm.gateSessions, vm::updGateSessions)
         if (vm.gateSessions) Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { Segmented(listOf("soft" to "Мягко", "normal" to "Обычно", "strict" to "Строго"), vm.bioStrict, vm::updBioStrict) }
     }
     SwitchRow(Icons.Outlined.GraphicEq, "Хлопок ×2", if (vm.clapWake) ClapState.summary() else "Два хлопка — звонок", vm.clapWake) { on ->
-        if (on && !hasMic(ctx)) micPerm.launch(Manifest.permission.RECORD_AUDIO) else vm.updClapWake(on)
+        if (!on) vm.updClapWake(false) else need(listOf("yamnet.tflite")) { if (!hasMic(ctx)) micPerm.launch(Manifest.permission.RECORD_AUDIO) else vm.updClapWake(true) }
     }
     if (vm.clapWake) Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { Segmented(listOf("low" to "Строго", "normal" to "Обычно", "high" to "Чутко"), vm.clapSens, vm::updClapSens) }
     SwitchRow(Icons.Outlined.PanTool, "Жест ✌️", if (vm.gestureWake && BioDiag.status.isNotBlank()) BioDiag.status else "Покажите в камеру — звонок", vm.gestureWake) { on ->
-        if (on && !hasCam(ctx)) camPerm.launch(Manifest.permission.CAMERA) else vm.updGestureWake(on)
+        if (!on) vm.updGestureWake(false) else need(listOf("gesture_recognizer.task")) { if (!hasCam(ctx)) camPerm.launch(Manifest.permission.CAMERA) else vm.updGestureWake(true) }
     }
 }
 

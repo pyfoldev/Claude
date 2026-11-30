@@ -83,7 +83,7 @@ private fun rotOrder() = (listOf(BioDiag.rot) + ROTS).distinct()
 object Onnx {
     val env: OrtEnvironment by lazy { OrtEnvironment.getEnvironment() }
     fun session(ctx: Context, asset: String): OrtSession {
-        val bytes = ctx.assets.open(asset).use { it.readBytes() }
+        val bytes = ModelFiles.bytes(ctx, asset)
         return env.createSession(bytes, OrtSession.SessionOptions().apply { setIntraOpNumThreads(2) })
     }
 }
@@ -144,7 +144,7 @@ object FacePrint {
     private var sess: OrtSession? = null
     private val TPL = floatArrayOf(38.2946f, 51.6963f, 73.5318f, 51.5014f, 56.1396f, 92.2848f)   // ArcFace 112×112: левый глаз, правый глаз, центр рта
     @Synchronized private fun detector(ctx: Context) = det ?: FaceDetector.createFromOptions(ctx, FaceDetector.FaceDetectorOptions.builder()
-        .setBaseOptions(BaseOptions.builder().setModelAssetPath("blaze_face_short_range.tflite").build()).setRunningMode(RunningMode.IMAGE).setMinDetectionConfidence(0.4f).build()).also { det = it }
+        .setBaseOptions(BaseOptions.builder().setModelAssetBuffer(ModelFiles.direct(ctx, "blaze_face_short_range.tflite")).build()).setRunningMode(RunningMode.IMAGE).setMinDetectionConfidence(0.4f).build()).also { det = it }
     @Synchronized private fun s(ctx: Context) = sess ?: Onnx.session(ctx, "mobilefacenet.onnx").also { sess = it }
 
     /** Кадр → лицо 112×112, выровненное по глазам и рту; null — лица нет. Если лицо не нашлось, пробуем повернуть кадр (камеры по-разному отдают ориентацию) и запоминаем удачный поворот. */
@@ -193,7 +193,7 @@ object FacePrint {
 object GestureRec {
     private var rec: GestureRecognizer? = null
     @Synchronized private fun r(ctx: Context) = rec ?: GestureRecognizer.createFromOptions(ctx, GestureRecognizer.GestureRecognizerOptions.builder()
-        .setBaseOptions(BaseOptions.builder().setModelAssetPath("gesture_recognizer.task").build()).setRunningMode(RunningMode.IMAGE).setNumHands(1).setMinHandDetectionConfidence(0.4f).setMinHandPresenceConfidence(0.4f).build()).also { rec = it }
+        .setBaseOptions(BaseOptions.builder().setModelAssetBuffer(ModelFiles.direct(ctx, "gesture_recognizer.task")).build()).setRunningMode(RunningMode.IMAGE).setNumHands(1).setMinHandDetectionConfidence(0.4f).setMinHandPresenceConfidence(0.4f).build()).also { rec = it }
     /** true, если в кадре жест «Victory» ✌️ с уверенностью ≥ 0,5. Рук нет → пробуем другие повороты кадра и запоминаем удачный. */
     fun isVictory(ctx: Context, frame: Bitmap): Boolean {
         try {
