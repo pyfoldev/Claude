@@ -50,7 +50,7 @@ app.get('/models/phone.gguf', (req, res) => {
 });
 // Лёгкий APK: модели хлопка/голоса/лица/жеста (28 МБ) скачиваются с сервера. Положите bio-models.zip в DATA_DIR/models/.
 app.get('/models/bio-models.zip', (req, res) => { const f = path.resolve(config.dataDir, 'models', 'bio-models.zip'); if (!fs.existsSync(f)) return res.status(404).json({ error: 'bio-models.zip не найден в DATA_DIR/models' }); res.sendFile(f); });
-app.get('/health', (_req, res) => res.json({ ok: true, v: SERVER_V, features: [...(gigaamUp() ? ['stt-gigaam'] : []), 'stt-stream', 'tts-stream', 'phone', 'docs', 'diag', 'bridge', 'pplx', 'tts-pcm', 'mcp', 'notes', 'todos', 'secrets', 'share', 'compare', 'export', 'watch', 'lookup', 'voice-agent', 'agents', 'integrations'] }));
+app.get('/health', (_req, res) => res.json({ ok: true, v: SERVER_V, features: [...(gigaamUp() ? ['stt-gigaam'] : []), 'stt-stream', 'tts-stream', 'phone', 'docs', 'diag', 'bridge', 'pplx', 'tts-pcm', 'mcp', 'notes', 'todos', 'secrets', 'share', 'compare', 'export', 'watch', 'lookup', 'voice-agent', 'agents', 'integrations', 'widgets'] }));
 mountSites(app);
 mountShare(app);
 // Мгновенное обновление из GitHub (push в ветку) — см. deploy/install-autoupdate.sh

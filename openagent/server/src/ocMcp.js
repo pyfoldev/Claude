@@ -6,7 +6,7 @@ import { runTool, voiceFunction } from './tools.js';
 import { workspaceOf } from './workspace.js';
 import { isOwnerEmail } from './config.js';
 
-const NAMES = ['ask_user', 'web_search', 'lookup', 'deploy_site', 'send_file', 'create_file', 'edit_document', 'html_app', 'chart', 'plot_function', 'diagram', 'draw_svg', 'generate_image', 'memory_save', 'memory_search'];
+const NAMES = ['ask_user', 'web_search', 'lookup', 'deploy_site', 'send_file', 'create_file', 'edit_document', 'html_app', 'widget', 'chart', 'plot_function', 'diagram', 'draw_svg', 'generate_image', 'memory_save', 'memory_search'];
 const user = db.prepare('SELECT * FROM users WHERE id=?').get(+process.env.OA_UID || 0);
 if (user) user.role = isOwnerEmail(user.email) ? 'owner' : 'user';
 

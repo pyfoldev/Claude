@@ -105,3 +105,12 @@ export function mountSites(app) {
     });
   });
 }
+
+/** Мини-приложения и виджеты (kind='app') одноразовые: каждый вызов создаёт новый сайт. Старше 90 суток удаляются, чтобы не копились на диске. */
+export function pruneApps(days = 90) {
+  const old = db.prepare("SELECT slug FROM sites WHERE kind='app' AND updated_at<?").all(now() - days * 864e5);
+  for (const r of old) { fs.rmSync(path.join(ROOT, slugify(r.slug)), { recursive: true, force: true }); db.prepare('DELETE FROM sites WHERE slug=?').run(r.slug); }
+  return old.length;
+}
+setTimeout(() => { try { pruneApps(); } catch {} }, 30e3).unref();
+setInterval(() => { try { pruneApps(); } catch {} }, 24 * 3600e3).unref();

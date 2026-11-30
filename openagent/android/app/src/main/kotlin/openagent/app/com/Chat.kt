@@ -264,7 +264,7 @@ fun buildItems(messages: List<Msg>): List<UiItem> {
                 when {
                     c.name == "todo_write" -> if (c.id == lastTodo) { flush(); out.add(SpecialItem(m, c, res)) }
                     c.name == "ask_user" -> { flush(); out.add(SpecialItem(m, c, res)) }
-                    c.name == "html_app" && urlFrom(res?.content) != null -> { flush(); out.add(SpecialItem(m, c, res)) }
+                    (c.name == "html_app" || c.name == "widget") && urlFrom(res?.content) != null -> { flush(); out.add(SpecialItem(m, c, res)) }
                     else -> {
                         if (group == null) { group = mutableListOf(); gid = m.id }
                         group!!.add(c to res)
@@ -338,7 +338,7 @@ private fun ItemView(vm: AppVM, item: UiItem, live: Boolean) {
             when (c.name) {
                 "todo_write" -> TodoCard(c.args)
                 "ask_user" -> AskCard(c.args, enabled = vm.messages.none { it.id > item.m.id && it.role == "user" } && !vm.running) { vm.send(it) }
-                "html_app" -> HtmlAppCard(vm, runCatching { JSON.parseToJsonElement(c.args).jsonObject["title"]?.jsonPrimitive?.content }.getOrNull().orEmpty(), urlFrom(item.result?.content)!!)
+                "html_app", "widget" -> HtmlAppCard(vm, runCatching { JSON.parseToJsonElement(c.args).jsonObject["title"]?.jsonPrimitive?.content }.getOrNull().orEmpty().ifBlank { if (c.name == "widget") "Виджет" else "" }, urlFrom(item.result?.content)!!)
                 "deploy_site" -> urlFrom(item.result?.content)?.let { SiteCard(vm, it) }
             }
         }
@@ -397,7 +397,7 @@ private fun toolIcon(name: String) = when (name) {
     "memory_save", "memory_search", "memory_forget" -> Icons.Outlined.Psychology; "delegate" -> Icons.Outlined.AccountTree; "grep", "glob" -> Icons.Outlined.ManageSearch; "http_request" -> Icons.Outlined.Http
     "chart" -> Icons.Outlined.BarChart; "plot_function" -> Icons.Outlined.ShowChart; "geometry" -> Icons.Outlined.Straighten; "diagram" -> Icons.Outlined.AccountTree; "draw_svg" -> Icons.Outlined.Brush
     "calculate" -> Icons.Outlined.Calculate; "python" -> Icons.Outlined.Code; "skill_search", "skill_install" -> Icons.Outlined.Extension; "deploy_site", "list_sites", "delete_site" -> Icons.Outlined.Public
-    "html_app" -> Icons.Outlined.Widgets; "github_api" -> Icons.Outlined.Hub; "process" -> Icons.Outlined.Memory; "skill_load", "skill_save" -> Icons.Outlined.AutoFixHigh
+    "html_app", "widget" -> Icons.Outlined.Widgets; "github_api" -> Icons.Outlined.Hub; "process" -> Icons.Outlined.Memory; "skill_load", "skill_save" -> Icons.Outlined.AutoFixHigh
     "schedule_create", "schedule_list", "schedule_delete" -> Icons.Outlined.Schedule; else -> Icons.Outlined.Description
 }
 private fun isFailed(res: Msg?) = res?.content?.startsWith("Ошибка") == true || Regex("\\[exit [1-9]").containsMatchIn(res?.content ?: "")
@@ -544,7 +544,7 @@ private fun toolSummary(name: String, args: String): String {
     fun s(k: String) = o[k]?.jsonPrimitive?.contentOrNull.orEmpty()
     return when (name) {
         "bash" -> s("command"); "read_file", "write_file", "edit_file", "list_dir", "send_file" -> s("path")
-        "web_fetch" -> s("url"); "web_search" -> s("query"); "deploy_site" -> s("name"); "html_app" -> s("title"); "delete_site" -> s("name"); "chart" -> s("title"); "plot_function" -> s("title"); "geometry" -> s("title"); "diagram" -> s("title"); "draw_svg" -> s("title"); "calculate" -> s("expression"); "python" -> s("code"); "skill_search" -> s("query"); "skill_install" -> s("repo"); "delegate" -> s("task"); "grep" -> s("pattern"); "glob" -> s("pattern"); "http_request" -> s("url"); "github_api" -> s("path"); "skill_load" -> s("name"); "schedule_create" -> s("name"); "memory_save" -> s("content"); "memory_search" -> s("query"); else -> args
+        "web_fetch" -> s("url"); "web_search" -> s("query"); "deploy_site" -> s("name"); "html_app", "widget" -> s("title"); "delete_site" -> s("name"); "chart" -> s("title"); "plot_function" -> s("title"); "geometry" -> s("title"); "diagram" -> s("title"); "draw_svg" -> s("title"); "calculate" -> s("expression"); "python" -> s("code"); "skill_search" -> s("query"); "skill_install" -> s("repo"); "delegate" -> s("task"); "grep" -> s("pattern"); "glob" -> s("pattern"); "http_request" -> s("url"); "github_api" -> s("path"); "skill_load" -> s("name"); "schedule_create" -> s("name"); "memory_save" -> s("content"); "memory_search" -> s("query"); else -> args
     }.replace("\n", " ")
 }
 
@@ -552,7 +552,7 @@ private fun toolTitle(name: String) = when (name) {
     "bash" -> "Терминал"; "web_search" -> "Поиск в интернете"; "web_fetch" -> "Чтение страницы"; "read_file" -> "Чтение файла"; "write_file" -> "Запись файла"
     "edit_file" -> "Правка файла"; "list_dir" -> "Список файлов"; "send_file" -> "Отправка файла"; "memory_save" -> "Запомнил"; "memory_search" -> "Вспоминаю"; "memory_forget" -> "Забыл"
     "delegate" -> "Под-агент"; "grep" -> "Поиск по коду"; "glob" -> "Поиск файлов"; "http_request" -> "HTTP-запрос"; "process" -> "Процессы"; "github_api" -> "GitHub"
-    "skill_load" -> "Навык"; "deploy_site" -> "Публикация сайта"; "html_app" -> "Мини-приложение"; "list_sites" -> "Сайты"; "delete_site" -> "Удаление сайта"; "skill_save" -> "Новый навык"; "chart" -> "График"; "plot_function" -> "График функции"; "geometry" -> "Чертёж"; "diagram" -> "Диаграмма"; "draw_svg" -> "Рисунок"; "calculate" -> "Вычисление"; "python" -> "Python"; "skill_search" -> "Поиск навыков"; "skill_install" -> "Установка навыка"
+    "skill_load" -> "Навык"; "deploy_site" -> "Публикация сайта"; "html_app" -> "Мини-приложение"; "widget" -> "Интерактивный виджет"; "list_sites" -> "Сайты"; "delete_site" -> "Удаление сайта"; "skill_save" -> "Новый навык"; "chart" -> "График"; "plot_function" -> "График функции"; "geometry" -> "Чертёж"; "diagram" -> "Диаграмма"; "draw_svg" -> "Рисунок"; "calculate" -> "Вычисление"; "python" -> "Python"; "skill_search" -> "Поиск навыков"; "skill_install" -> "Установка навыка"
     "schedule_create" -> "Автоматизация"; "schedule_list" -> "Автоматизации"; "schedule_delete" -> "Автоматизация удалена"; else -> name
 }
 
