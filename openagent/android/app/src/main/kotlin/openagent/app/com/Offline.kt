@@ -18,7 +18,9 @@ object Offline {
     val VIKHR = Spec("vikhr", "Чат — Vikhr-Qwen 1.5B (русский, быстрый)", "vikhr-qwen-1.5b-q4.gguf", 985_700_992L) { "https://huggingface.co/Vikhrmodels/Vikhr-Qwen-2.5-1.5B-Instruct-GGUF/resolve/main/Vikhr-Qwen-2.5-1.5b-Instruct-Q4_K_M.gguf" }
     val CHAT = Spec("chat", "Чат — Ministral 3 3B Instruct (умнее, тяжелее)", "ministral-3-3b-q4.gguf", 2_147_023_008L) { "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-GGUF/resolve/main/Ministral-3-3B-Instruct-2512-Q4_K_M.gguf" }
     val PHONE = Spec("phone", "Управление телефоном — OpenAgent Phone 0.6B", "phone.gguf", 444_000_000L) { it.phoneModelUrl.ifBlank { it.server.trimEnd('/') + "/models/phone.gguf" } }
-    val ALL = listOf(VIKHR, LFM, CHAT, PHONE)
+    /** Модели хлопка, голоса, лица и жеста (в лёгком APK их нет): один zip, распаковывается в папку моделей. */
+    val BIO = Spec("bio", "Модели защиты и хлопка (голос, лицо, жест, хлопок)", "bio-models.zip", 28_000_000L) { it.server.trimEnd('/') + "/models/bio-models.zip" }
+    val ALL = listOf(VIKHR, LFM, CHAT, PHONE, BIO)
     @Volatile var chatId = "vikhr"                       // какая модель отвечает в чате: lfm | chat (Ministral)
     fun chatSpec() = when (chatId) { "chat" -> CHAT; "lfm" -> LFM; else -> VIKHR }
     /** В голосовом режиме отвечает Vikhr (если скачан), иначе выбранная модель чата. */
@@ -31,8 +33,8 @@ object Offline {
     private val jobs = HashMap<String, Job>()
     private fun dir(ctx: Context) = File(ctx.filesDir, "models").also { it.mkdirs() }
     fun file(ctx: Context, s: Spec) = File(dir(ctx), s.file)
-    fun ready(ctx: Context, s: Spec): Boolean { tick.value; return file(ctx, s).let { it.exists() && it.length() > 1_000_000 } }
-    fun sizeMb(ctx: Context, s: Spec) = file(ctx, s).length() / 1_000_000
+    fun ready(ctx: Context, s: Spec): Boolean { tick.value; return if (s.id == "bio") ModelFiles.allPresent(ctx) else file(ctx, s).let { it.exists() && it.length() > 1_000_000 } }
+    fun sizeMb(ctx: Context, s: Spec) = if (s.id == "bio") ModelFiles.NAMES.sumOf { File(ModelFiles.dir(ctx), it).length() } / 1_000_000 else file(ctx, s).length() / 1_000_000
 
     /** Запасной источник phone.gguf: части по 50 МБ в репозитории проекта (если сервер файл не раздаёт). */
     private const val PARTS = 9
@@ -82,8 +84,9 @@ object Offline {
                     part.outputStream().use { o -> for (i in 0 until PARTS) { val pf = File(dir(ctx), s.file + ".p%02d".format(i)); pf.inputStream().use { it.copyTo(o) }; pf.delete() } }
                 }
                 if (part.exists()) { file(ctx, s).delete(); part.renameTo(file(ctx, s)) }
+                if (s.id == "bio") { ModelFiles.unpack(ctx, file(ctx, s)); file(ctx, s).delete(); if (!ModelFiles.allPresent(ctx)) throw IllegalStateException("В архиве моделей не хватает файлов") }
                 withContext(Dispatchers.Main) { tick.value++ }
-            } catch (e: CancellationException) { throw e } catch (e: Throwable) { error.value = if (s.id == "phone" && (e.message ?: "").contains("404")) "Модель не найдена: сервер её не раздаёт, а репозиторий закрытый. Обновите сервер и положите на него dist/phone-gguf (git pull), либо выберите phone.gguf кнопкой «Файл…»" else e.message ?: "Ошибка загрузки" }
+            } catch (e: CancellationException) { throw e } catch (e: Throwable) { error.value = if (s.id == "phone" && (e.message ?: "").contains("404")) "Модель не найдена: сервер её не раздаёт, а репозиторий закрытый. Обновите сервер и положите на него dist/phone-gguf (git pull), либо выберите phone.gguf кнопкой «Файл…»" else if (s.id == "bio" && (e.message ?: "").contains("404")) "Файл bio-models.zip не найден на сервере: положите его в DATA_DIR/models/ (см. README)" else e.message ?: "Ошибка загрузки" }
             finally { progress.remove(s.id) }
         }
     }
@@ -101,7 +104,7 @@ object Offline {
             } catch (e: Throwable) { error.value = "Не удалось скопировать файл: ${e.message}" } finally { progress.remove(s.id) }
         }
     }
-    fun delete(ctx: Context, s: Spec) { cancel(s); unload(s); file(ctx, s).delete(); File(dir(ctx), s.file + ".part").delete(); tick.value++ }
+    fun delete(ctx: Context, s: Spec) { cancel(s); unload(s); if (s.id == "bio") ModelFiles.clear(ctx); file(ctx, s).delete(); File(dir(ctx), s.file + ".part").delete(); tick.value++ }
 
     // ---- движки ----
     private val engines = HashMap<String, LocalLlm>()
