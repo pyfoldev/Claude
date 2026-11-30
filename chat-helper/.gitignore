@@ -1,0 +1,5 @@
+.env
+data/
+stt-cache/
+*.pyz
+__pycache__/
