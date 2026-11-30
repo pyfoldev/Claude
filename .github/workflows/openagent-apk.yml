@@ -37,6 +37,8 @@ jobs:
           else
             keytool -genkeypair -keystore app/openagent.jks -storepass openagent123 -keypass openagent123 -alias openagent -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=OpenAgent"
           fi
+      - name: Движок llama.cpp (в лёгком архиве его нет)
+        run: bash app/src/main/cpp/fetch-llama.sh
       - uses: gradle/actions/setup-gradle@v4
       - run: chmod +x gradlew && ./gradlew :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
