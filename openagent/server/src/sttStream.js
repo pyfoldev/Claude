@@ -16,7 +16,7 @@ const langOf = (l) => { const x = String(l || '').trim().toLowerCase(); return !
 function userFrom(req, u) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7) : u.searchParams.get('token');
-  try { const { uid } = jwt.verify(token, config.jwtSecret); return db.prepare('SELECT id FROM users WHERE id=?').get(uid) || null; } catch { return null; }
+  try { const { uid, g, v } = jwt.verify(token, config.jwtSecret); if (g) return null; const u = db.prepare('SELECT id, token_ver FROM users WHERE id=?').get(uid); return u && (v || 0) === (u.token_ver || 0) ? u : null; } catch { return null; }
 }
 
 function bridge(ws, params) {

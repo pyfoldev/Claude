@@ -1,6 +1,7 @@
 // Коннекторы: подключения к внешним сервисам по токену/ключу. Каждый коннектор — набор действий; подключённые превращаются в инструменты агента int_<коннектор>_<действие>.
 // Действия, которые что-то меняют/отправляют (write: true), без разрешения не выполняются: в обычном чате — после «да» пользователя, у автономного агента — только если ему разрешена запись.
 import { db, now } from './db.js';
+import { seal, unseal } from './secretbox.js';
 import { googleAccess, googleServices, googleRevoke, googleReady, googleEmail } from './googleOAuth.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS integrations (
@@ -197,11 +198,11 @@ CONNECTORS.push(
 const byId = (id) => CONNECTORS.find((c) => c.id === id);
 export const getConnector = byId;
 export const connectedIds = (uid) => { const own = db.prepare("SELECT connector FROM integrations WHERE user_id=? AND connector!='google'").all(uid).map((r) => r.connector); return [...own, ...googleServices(uid)]; };
-const credsOf = (uid, id) => { const r = db.prepare('SELECT creds FROM integrations WHERE user_id=? AND connector=?').get(uid, id); try { return r ? JSON.parse(r.creds) : null; } catch { return null; } };
+const credsOf = (uid, id) => { const r = db.prepare('SELECT creds FROM integrations WHERE user_id=? AND connector=?').get(uid, id); try { return r ? JSON.parse(unseal(r.creds)) : null; } catch { return null; } };
 
 /** Каталог для приложения: значения секретных полей не отдаются. */
 export function catalog(uid) {
-  const have = new Map(db.prepare("SELECT connector, creds FROM integrations WHERE user_id=? AND connector!='google'").all(uid).map((r) => [r.connector, r.creds])); for (const g of googleServices(uid)) have.set(g, '{}');
+  const have = new Map(db.prepare("SELECT connector, creds FROM integrations WHERE user_id=? AND connector!='google'").all(uid).map((r) => [r.connector, unseal(r.creds) || '{}'])); for (const g of googleServices(uid)) have.set(g, '{}');
   return CONNECTORS.map((c) => { let cr = {}; try { cr = JSON.parse(have.get(c.id) || '{}'); } catch {} return { id: c.id, name: c.name, icon: c.icon, desc: c.desc, connected: have.has(c.id), oauth: c.oauth || '', oauthReady: c.oauth ? googleReady() : true, account: c.oauth ? googleEmail(uid) : '', fields: c.fields.map((f) => ({ k: f.k, label: f.label, secret: !!f.secret, opt: !!f.opt, hint: f.hint || '', value: have.has(c.id) ? (f.secret ? (cr[f.k] ? '••••••' : '') : cr[f.k] || '') : '' })), actions: c.actions.map((a) => ({ name: a.name, desc: a.desc, write: !!a.write })) }; });
 }
 export function saveCreds(uid, id, input) {
@@ -211,7 +212,7 @@ export function saveCreds(uid, id, input) {
   for (const f of c.fields) { const v = String(input?.[f.k] ?? '').trim(); next[f.k] = v === '••••••' || (!v && f.secret && old[f.k]) ? old[f.k] || '' : v; }
   const req = c.fields.filter((f) => !f.opt);
   for (const f of req) if (!next[f.k]) throw new Error(`Заполните поле «${f.label}»`);
-  db.prepare('INSERT INTO integrations(user_id,connector,creds,created_at) VALUES (?,?,?,?) ON CONFLICT(user_id,connector) DO UPDATE SET creds=excluded.creds').run(uid, id, JSON.stringify(next), now());
+  db.prepare('INSERT INTO integrations(user_id,connector,creds,created_at) VALUES (?,?,?,?) ON CONFLICT(user_id,connector) DO UPDATE SET creds=excluded.creds').run(uid, id, seal(JSON.stringify(next)), now());
 }
 export const removeCreds = (uid, id) => (byId(id)?.oauth ? googleRevoke(uid) : db.prepare('DELETE FROM integrations WHERE user_id=? AND connector=?').run(uid, id));
 /** Данные для действия: у OAuth-коннекторов — свежий access-токен. */

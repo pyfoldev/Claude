@@ -13,9 +13,12 @@ import { mountSites } from './sites.js';
 import { mountShare } from './extras.js';
 import { attachWs } from './sttStream.js';
 import { gigaamUp } from './gigaam.js';
+import { migrateSecrets } from './secretbox.js';
+import { startBackups } from './backup.js';
 
 if (!process.env.JWT_SECRET || /^(change-me|dev-insecure)/.test(process.env.JWT_SECRET)) console.warn('ℹ JWT_SECRET не задан или стандартный — использую случайный секрет из DATA_DIR/.jwt_secret. Для нескольких серверов задайте свой в .env.');
 if (!config.turnstile.secret) console.warn('ℹ TURNSTILE_SECRET не задан — капча при входе отключена.');
+migrateSecrets();
 const app = express();
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));   // rawBody нужен для проверки подписи вебхука GitHub
@@ -76,6 +79,7 @@ app.use((err, _req, res, _next) => {
 
 startScheduler();
 startAgentScheduler();
+startBackups();
 gigaamUp();   // прогрев проверки доступности GigaAM (дальше кэшируется)
 const server = app.listen(config.port, () => console.log(`OpenAgent server on :${config.port}`));
 attachWs(server);

@@ -1,4 +1,5 @@
 // Подключение Gmail и Google Календаря через OAuth 2.0 (серверный поток с кодом авторизации). Refresh-токен хранится в таблице integrations (коннектор «google»).
+import { seal, unseal } from './secretbox.js';
 import jwt from 'jsonwebtoken';
 import { config } from './config.js';
 import { db, now } from './db.js';
@@ -22,8 +23,8 @@ async function tokenCall(params) {
   if (!r.ok) throw new Error(j.error_description || j.error || `HTTP ${r.status}`);
   return j;
 }
-const row = (uid) => { const r = db.prepare("SELECT creds FROM integrations WHERE user_id=? AND connector='google'").get(uid); try { return r ? JSON.parse(r.creds) : null; } catch { return null; } };
-const save = (uid, c) => db.prepare("INSERT INTO integrations(user_id,connector,creds,created_at) VALUES (?,?,?,?) ON CONFLICT(user_id,connector) DO UPDATE SET creds=excluded.creds").run(uid, 'google', JSON.stringify(c), now());
+const row = (uid) => { const r = db.prepare("SELECT creds FROM integrations WHERE user_id=? AND connector='google'").get(uid); try { return r ? JSON.parse(unseal(r.creds)) : null; } catch { return null; } };
+const save = (uid, c) => db.prepare("INSERT INTO integrations(user_id,connector,creds,created_at) VALUES (?,?,?,?) ON CONFLICT(user_id,connector) DO UPDATE SET creds=excluded.creds").run(uid, 'google', seal(JSON.stringify(c)), now());
 
 /** Какие сервисы Google разрешены пользователем: ['gmail','calendar']. */
 export function googleServices(uid) { const c = row(uid); if (!c?.refresh_token) return []; return Object.keys(SCOPES).filter((k) => String(c.scope || '').includes(SCOPES[k])); }

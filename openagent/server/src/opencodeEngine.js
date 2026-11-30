@@ -2,6 +2,7 @@
 // Вместо собственного цикла агента сервер держит процесс opencode (по одному на владельца), шлёт ему сообщения и превращает его события
 // в привычные приложению сообщения (assistant + tool). Модели — river.ai через OpenAI-совместимый провайдер; инструменты OpenAgent (сайты, файлы,
 // документы, графики, поиск, память) доступны через MCP (ocMcp.js); дизайн сайтов — навык «opendesign» (каталог дизайн-систем OpenDesign).
+import { ghRow } from './secretbox.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -82,7 +83,7 @@ async function startServer(user) {
   const pidFile = path.join(root, `server-${uid}.pid`);
   try { const old = +fs.readFileSync(pidFile, 'utf8'); if (old > 1) process.kill(old, 'SIGKILL'); } catch {}   // «осиротевший» процесс после перезапуска сервиса
   const port = await freePort(); const pw = crypto.randomBytes(18).toString('hex');
-  const gh = db.prepare('SELECT github_token FROM users WHERE id=?').get(uid)?.github_token || '';
+  const gh = ghRow(uid)?.github_token || '';
   const env = {
     PATH: process.env.PATH, HOME: path.join(root, 'home'), XDG_DATA_HOME: path.join(root, 'data'), XDG_CONFIG_HOME: path.join(root, 'config'), XDG_CACHE_HOME: path.join(root, 'cache'), XDG_STATE_HOME: path.join(root, 'state'),
     LANG: process.env.LANG || 'C.UTF-8', TERM: 'dumb', OPENCODE_CONFIG: file, OPENCODE_SERVER_PASSWORD: pw, OPENCODE_DISABLE_AUTOUPDATE: 'true', OPENCODE_DISABLE_LSP_DOWNLOAD: 'true',
@@ -135,7 +136,7 @@ function startSse(s) {
 const starting = new Map();
 async function getServer(user) {
   let s = servers.get(user.id);
-  const gh = (db.prepare('SELECT github_token FROM users WHERE id=?').get(user.id)?.github_token || '').slice(-6);
+  const gh = (ghRow(user.id)?.github_token || '').slice(-6);
   if (s && s.active === 0 && s.sig !== gh) { try { s.proc.kill(); } catch {} servers.delete(user.id); s = null; }   // токен GitHub сменился — перезапуск (когда нет активных запусков)
   if (!s || !s.up) {
     if (!starting.has(user.id)) starting.set(user.id, startServer(user).finally(() => starting.delete(user.id)));

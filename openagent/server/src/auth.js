@@ -36,7 +36,7 @@ function issueToken(email, name) {
     db.prepare('UPDATE users SET role=?, name=COALESCE(name,?) WHERE id=?').run(role, name || null, u.id);
     u = db.prepare('SELECT * FROM users WHERE id=?').get(u.id);
   }
-  const token = jwt.sign({ uid: u.id }, config.jwtSecret, { expiresIn: '180d' });
+  const token = jwt.sign({ uid: u.id, v: u.token_ver || 0 }, config.jwtSecret, { expiresIn: '180d' });
   return { token, user: { id: u.id, email: u.email, name: u.name, role: u.role } };
 }
 
@@ -112,10 +112,10 @@ export function requireAuth(req, res, next) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7) : req.query.token;
   try {
-    const { uid, g } = jwt.verify(token, config.jwtSecret);
+    const { uid, g, v } = jwt.verify(token, config.jwtSecret);
     if (g) throw new Error('state-токен не годится для входа');   // подписанный state Google OAuth нельзя использовать как токен сессии
     const u = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
-    if (!u) throw new Error('no user');
+    if (!u || (v || 0) !== (u.token_ver || 0)) throw new Error('no user');   // токен отозван («выйти везде») или пользователь удалён
     u.role = isOwnerEmail(u.email) ? 'owner' : 'user';
     req.user = u;
     next();

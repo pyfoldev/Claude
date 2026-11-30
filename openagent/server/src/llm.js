@@ -12,9 +12,9 @@ const sleep = (ms, signal) => new Promise((res, rej) => {
 const sems = new Map();
 async function withSlot(key, max, fn) {
   const s = sems.get(key) || sems.set(key, { n: 0, q: [] }).get(key);
-  if (s.n >= max) await new Promise((res) => s.q.push(res));
-  s.n++;
-  try { return await fn(); } finally { s.n--; s.q.shift()?.(); }
+  if (s.n >= max) await new Promise((res) => s.q.push(res));   // место передаётся из finally напрямую (s.n не меняется) — иначе между пробуждением и s.n++ могли проскочить лишние запросы
+  else s.n++;
+  try { return await fn(); } finally { const next = s.q.shift(); if (next) next(); else s.n--; }
 }
 const maxConc = (prov) => prov.maxConc || (prov.id === 'coarena' ? 2 : 4);
 

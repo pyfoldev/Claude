@@ -1,3 +1,4 @@
+import { ghRow, saveGhToken } from './secretbox.js';
 import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
@@ -35,6 +36,8 @@ api.use(requireAuth);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 } });
 const diskUpload = multer({ dest: path.resolve(config.dataDir, 'tmp'), limits: { fileSize: 2 * 1024 * 1024 * 1024 } });
 
+// «Выйти на всех устройствах»: все выданные токены перестают действовать
+api.post('/logout-all', (req, res) => { db.prepare('UPDATE users SET token_ver=token_ver+1 WHERE id=?').run(req.user.id); res.json({ ok: true }); });
 api.get('/me', (req, res) => {
   const u = req.user;
   res.json({ id: u.id, email: u.email, name: u.name, role: u.role, github: u.github_login || null });
@@ -337,7 +340,7 @@ async function ghLogin(token) {
   const r = await fetch('https://api.github.com/user', { headers: { Authorization: `Bearer ${token}`, 'User-Agent': 'OpenAgent' } });
   return r.ok ? (await r.json()).login : null;
 }
-const saveGh = (uid, token, login) => db.prepare('UPDATE users SET github_token=?, github_login=? WHERE id=?').run(token, login, uid);
+const saveGh = saveGhToken;
 
 api.post('/github/device/start', async (req, res) => {
   if (!config.githubClientId) return res.status(503).json({ error: 'GITHUB_CLIENT_ID не задан — используй токен (PAT)' });
@@ -452,7 +455,7 @@ api.post('/skills', (req, res) => {
     .run(req.user.id, String(name).slice(0, 60), String(description).slice(0, 200), String(content).slice(0, 20000));
   res.json({ ok: true });
 });
-const ghToken = (uid) => db.prepare('SELECT github_token FROM users WHERE id=?').get(uid)?.github_token;
+const ghToken = (uid) => ghRow(uid)?.github_token;
 api.get('/skills/search', async (req, res) => {
   try { res.json(await searchRepos(req.query.q, ghToken(req.user.id))); } catch (e) { res.status(502).json({ error: e.message }); }
 });
@@ -502,7 +505,7 @@ api.post('/exec', (req, res) => {
   if (typeof req.body.command !== 'string' || !req.body.command.trim()) return res.status(400).json({ error: 'Пустая команда' });
   let cwd; try { cwd = resolvePath(req.user, req.body.cwd || '.'); } catch (e) { return res.status(400).json({ error: e.message }); }
   const env = cleanEnv(process.env, { TERM: 'dumb', GIT_TERMINAL_PROMPT: '0' });
-  const gh = db.prepare('SELECT github_token FROM users WHERE id=?').get(req.user.id);
+  const gh = ghRow(req.user.id);
   if (gh?.github_token) { env.GITHUB_TOKEN = gh.github_token; env.GH_TOKEN = gh.github_token; }
   const script = `cd ${shq(cwd)} 2>/dev/null\n${req.body.command}\n__rc=$?\necho\necho "__OA_CWD__$(pwd) $__rc"`;
   const p = spawn('bash', ['-lc', script], { env, detached: true });
@@ -607,7 +610,7 @@ api.post('/git/:action', (req, res) => {
   try {
     const p = resolvePath(req.user, req.body.path || '.');
     const env = {};
-    const tok = db.prepare('SELECT github_token FROM users WHERE id=?').get(req.user.id)?.github_token;
+    const tok = ghRow(req.user.id)?.github_token;
     let r;
     if (req.params.action === 'commit') { gitIn(p, ['add', '-A']); r = gitIn(p, ['-c', 'user.name=OpenAgent', '-c', 'user.email=agent@openagent.local', 'commit', '-m', String(req.body.message || 'Update').slice(0, 200)]); }
     else if (req.params.action === 'pull') r = gitIn(p, ['pull', '--ff-only']);
@@ -655,7 +658,7 @@ api.post('/projects', async (req, res) => {
   let note = '';
   if (repo) {
     if (req.user.role !== 'owner') return res.status(403).json({ error: 'Клонирование доступно только владельцу' });
-    const tok = db.prepare('SELECT github_token FROM users WHERE id=?').get(req.user.id)?.github_token;
+    const tok = ghRow(req.user.id)?.github_token;
     const url = /^[\w.-]+\/[\w.-]+$/.test(repo) ? `https://github.com/${repo}.git` : repo;
     if (!/^(https:\/\/|git@[\w.-]+:|ssh:\/\/)/.test(url)) { fs.rmSync(dir, { recursive: true, force: true }); return res.status(400).json({ error: 'Нужен адрес вида owner/repo или https://…' }); }   // «--upload-pack=…» и ext:: раньше исполнялись как команды
     const askpass = path.resolve(config.dataDir, 'git-askpass.sh');

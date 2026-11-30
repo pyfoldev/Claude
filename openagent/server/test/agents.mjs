@@ -2,6 +2,7 @@
 import { mkUser } from './harness.mjs';
 import { runTool, toolDefs } from '../src/tools.js';
 import { db } from '../src/db.js';
+import { unseal } from '../src/secretbox.js';
 import { saveAgent, listAgents, team, agentSystemBlock, getAgent, allowSet } from '../src/agents.js';
 import { saveCreds, catalog, connectedIds } from '../src/integrations.js';
 
@@ -17,7 +18,8 @@ saveCreds(user.id, 'telegram', { bot_token: '123:abc', chat_id: '42' }); saveCre
 const cat = catalog(user.id).find((c) => c.id === 'telegram');
 ok('секреты не отдаются клиенту', cat.fields.find((f) => f.k === 'bot_token').value === '••••••' && cat.fields.find((f) => f.k === 'chat_id').value === '42');
 saveCreds(user.id, 'telegram', { bot_token: '••••••', chat_id: '43' });
-ok('звёздочки сохраняют старый секрет', JSON.parse(db.prepare("SELECT creds FROM integrations WHERE user_id=? AND connector='telegram'").get(user.id).creds).bot_token === '123:abc');
+ok('звёздочки сохраняют старый секрет', JSON.parse(unseal(db.prepare("SELECT creds FROM integrations WHERE user_id=? AND connector='telegram'").get(user.id).creds)).bot_token === '123:abc');
+ok('секреты в базе зашифрованы', /^enc1:/.test(db.prepare("SELECT creds FROM integrations WHERE user_id=? AND connector='telegram'").get(user.id).creds));
 
 // инструменты в обычном чате: по упоминанию
 ok('без упоминания коннекторов нет', !names(toolDefs(user, 'chat', { text: 'привет, как дела' })).some((n) => n.startsWith('int_')));

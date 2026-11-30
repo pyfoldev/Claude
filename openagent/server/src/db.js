@@ -155,6 +155,7 @@ if (!cols.includes('mode')) db.exec("ALTER TABLE conversations ADD COLUMN mode T
 
 export const now = () => Date.now();
 
+try { db.exec('ALTER TABLE users ADD COLUMN token_ver INTEGER NOT NULL DEFAULT 0'); } catch {}   // версия токенов: «выйти на всех устройствах» увеличивает её
 try { db.exec('CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id, id); CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(user_id, updated_at)'); } catch {}
 
 // ---- подключения (MCP), заметки, задачи, секреты, публичные ссылки на чаты ----

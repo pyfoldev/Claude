@@ -1,10 +1,14 @@
 import { db, now } from './db.js';
 import { missionPrompt } from './missions.js';
+import { safeFetch } from './safeurl.js';
+
+const MAX_SCHEDULES = 30;   // на пользователя: каждая автоматизация — это запуски модели за ваш счёт
 
 let starter = null; // (user, conv, prompt, opts) => void, задаётся из agent.js
 export const setStarter = (fn) => { starter = fn; };
 
 export function createSchedule(user, a) {
+  if (db.prepare('SELECT COUNT(*) n FROM schedules WHERE user_id=?').get(user.id).n >= MAX_SCHEDULES) return `Ошибка: достигнут лимит автоматизаций (${MAX_SCHEDULES}) — удали ненужные`;
   const every = a.every_minutes ? Math.max(5, +a.every_minutes) : null;
   const first = a.run_in_minutes ? now() + Math.max(1, +a.run_in_minutes) * 60e3 : now() + (every || 5) * 60e3;
   if (!every && !a.run_in_minutes) return 'Ошибка: укажи every_minutes или run_in_minutes';
@@ -41,7 +45,7 @@ export function startScheduler() {
 // Мониторинг страницы: агент запускается только если содержимое изменилось (или появился искомый текст)
 async function watchTick(s) {
   try {
-    const r = await fetch(s.watch_url, { headers: { 'User-Agent': 'OpenAgent/1.0' }, signal: AbortSignal.timeout(20000) });
+    const r = await safeFetch(s.watch_url, { headers: { 'User-Agent': 'OpenAgent/1.0' }, signal: AbortSignal.timeout(20000) });   // только публичные адреса (раньше можно было следить за внутренними сервисами сервера)
     let t = (await r.text()).replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     const crypto = await import('node:crypto');
     const hash = crypto.createHash('sha1').update(s.watch_text ? String(t.toLowerCase().includes(s.watch_text.toLowerCase())) : t.slice(0, 200000)).digest('hex');

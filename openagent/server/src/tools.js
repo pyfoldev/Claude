@@ -1,3 +1,4 @@
+import { ghRow } from './secretbox.js';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -206,7 +207,7 @@ const trunc = (s, n = OUT_LIMIT) => (s.length > n ? `[... обрезано ${s.l
 
 function shellEnv(user) {
   const env = cleanEnv(process.env, { TERM: 'dumb', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: askpassPath(), DEBIAN_FRONTEND: 'noninteractive' });   // секреты сервера (любые *_KEY/*_TOKEN/*_SECRET…) в shell не попадают
-  const u = db.prepare('SELECT github_token FROM users WHERE id=?').get(user.id);
+  const u = ghRow(user.id);
   if (u?.github_token) { env.GITHUB_TOKEN = u.github_token; env.GH_TOKEN = u.github_token; }
   return env;
 }
@@ -475,7 +476,7 @@ async function runTool0(user, name, args, ctx) {
         return `${alive(j.pid) ? '[running]' : '[finished]'}\n` + trunc(lines.slice(-(args.lines || 60)).join('\n'));
       }
       case 'github_api': {
-        const u = db.prepare('SELECT github_token FROM users WHERE id=?').get(user.id);
+        const u = ghRow(user.id);
         if (!u?.github_token) return 'GitHub не привязан';
         const m = (args.method || 'GET').toUpperCase();
         const r = await fetch('https://api.github.com' + (args.path.startsWith('/') ? args.path : '/' + args.path), { method: m, signal: ctx.signal,
@@ -494,12 +495,12 @@ async function runTool0(user, name, args, ctx) {
         return await runPython(user, args, ctx);
       }
       case 'skill_search': {
-        const u = db.prepare('SELECT github_token FROM users WHERE id=?').get(user.id);
+        const u = ghRow(user.id);
         const r = await searchRepos(args.query, u?.github_token);
         return r.map((x) => `${x.repo} ★${x.stars} — ${x.description}`).join('\n') || 'Ничего не найдено';
       }
       case 'skill_install': {
-        const u = db.prepare('SELECT github_token FROM users WHERE id=?').get(user.id);
+        const u = ghRow(user.id);
         const r = await installFromGithub(user, args.repo, u?.github_token);
         return `Установлено из ${r.repo}: ${r.installed.join(', ') || 'ничего'}${r.skipped.length ? `\nПропущено: ${r.skipped.slice(0, 5).join('; ')}` : ''}${r.note ? '\n' + r.note : ''}`;
       }
