@@ -22,8 +22,15 @@ export function askpassPath() {
 export function resolvePath(user, p, base) {
   const ws = workspaceOf(user.id);
   const abs = path.resolve(base || ws, p || '.');
-  if (user.role !== 'owner' && abs !== ws && !abs.startsWith(ws + path.sep)) {
-    throw new Error('Доступ вне рабочей папки запрещён');
+  if (user.role !== 'owner') {
+    const inside = (x) => x === ws || x.startsWith(ws + path.sep);
+    if (!inside(abs)) throw new Error('Доступ вне рабочей папки запрещён');
+    // симлинк внутри папки не должен выводить наружу: проверяем настоящий путь ближайшего существующего предка
+    let probe = abs;
+    while (!fs.existsSync(probe) && probe !== path.dirname(probe)) probe = path.dirname(probe);
+    let real; try { real = fs.realpathSync(probe); } catch { real = probe; }
+    let wsReal; try { wsReal = fs.realpathSync(ws); } catch { wsReal = ws; }
+    if (real !== wsReal && !real.startsWith(wsReal + path.sep)) throw new Error('Доступ вне рабочей папки запрещён');
   }
   return abs;
 }

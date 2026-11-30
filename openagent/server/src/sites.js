@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { config } from './config.js';
 import { db, now } from './db.js';
+import { resolvePath } from './workspace.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS sites (
   slug TEXT PRIMARY KEY,
@@ -20,13 +21,13 @@ db.exec(`CREATE TABLE IF NOT EXISTS sites (
 const ROOT = path.resolve(config.dataDir, 'sites');
 fs.mkdirSync(ROOT, { recursive: true });
 const MAX_FILES = 800, MAX_BYTES = 40 * 1024 * 1024;
-const SKIP = new Set(['node_modules', '.git', '.gradle', '__pycache__', '.venv']);
+const SKIP = new Set(['node_modules', '.git', '.gradle', '__pycache__', '.venv', '.env', '.oa-snap', '.ssh']);
 const slugify = (s) => String(s || 'site').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'site';
 export const siteUrl = (slug) => `${config.publicUrl}/s/${slug}/`;
 
 function copyDir(src, dst, stat) {
   for (const e of fs.readdirSync(src, { withFileTypes: true })) {
-    if (SKIP.has(e.name) || e.isSymbolicLink()) continue;
+    if (SKIP.has(e.name) || /^\.env(\.|$)/.test(e.name) || e.isSymbolicLink()) continue;
     const s = path.join(src, e.name), d = path.join(dst, e.name);
     if (e.isDirectory()) { fs.mkdirSync(d, { recursive: true }); copyDir(s, d, stat); }
     else if (e.isFile()) {
@@ -50,12 +51,14 @@ export function deploySite(user, { name, title, dir, files, spa, kind = 'site' }
         const rel = path.normalize(String(p)).replace(/^([/\\])+/, '');
         if (rel.startsWith('..')) throw new Error(`Недопустимый путь: ${p}`);
         const dest = path.join(tmp, rel); fs.mkdirSync(path.dirname(dest), { recursive: true });
-        const buf = Buffer.from(String(content), /^data:|^base64:/.test(String(content)) ? 'base64' : 'utf8');
+        const c = String(content);
+        const b64 = /^data:[^,]*;base64,|^base64:/.exec(c);           // префикс data:…;base64, раньше попадал в декодируемые данные и портил файл
+        const buf = b64 ? Buffer.from(c.slice(b64[0].length), 'base64') : Buffer.from(c, 'utf8');
         stat.files++; stat.bytes += buf.length; if (stat.files > MAX_FILES || stat.bytes > MAX_BYTES) throw new Error('Сайт слишком большой');
         fs.writeFileSync(dest, buf);
       }
     } else if (dir) {
-      const src = path.resolve(cwd, dir);
+      const src = resolvePath(user, dir, cwd);                  // не-владелец не может опубликовать произвольную папку сервера (.env, база)
       if (!fs.existsSync(src) || !fs.statSync(src).isDirectory()) throw new Error(`Папка не найдена: ${dir}`);
       copyDir(src, tmp, stat);
     } else throw new Error('Нужен dir или files');

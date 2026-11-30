@@ -15,7 +15,7 @@ export function deployHook(env = process.env, run = (cmd) => { fs.mkdirSync('/va
   return (req, res) => {
     const secret = env.DEPLOY_WEBHOOK_SECRET;
     if (!secret) return res.status(404).json({ error: 'not found' });
-    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}));
+    const raw = Buffer.isBuffer(req.rawBody) ? req.rawBody : Buffer.isBuffer(req.body) ? req.body : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}));
     if (!verifySignature(secret, raw, req.get('x-hub-signature-256'))) return res.status(401).json({ error: 'bad signature' });
     const ev = req.get('x-github-event');
     if (ev === 'ping') return res.json({ ok: true, pong: true });

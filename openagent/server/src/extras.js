@@ -1,4 +1,5 @@
 // Дополнительные функции: подключения (MCP), заметки (в т.ч. голосовые), задачи, секреты, публичные ссылки на чаты, сравнение моделей, экспорт.
+import { assertPublicUrl } from './safeurl.js';
 import crypto from 'node:crypto';
 import multer from 'multer';
 import { db, now } from './db.js';
@@ -80,7 +81,9 @@ export function mountExtras(api) {
   }));
   api.post('/mcp', async (req, res) => {
     const b = req.body; const url = String(b.url || '').trim();
-    if (!/^https:\/\//.test(url) && !/^http:\/\/(localhost|127\.)/.test(url)) return res.status(400).json({ error: 'Нужен адрес https://…' });
+    // не-владелец: только публичные адреса (раньше «http://127.0.0.1.evil.com» и localhost пропускались — SSRF во внутреннюю сеть сервера)
+    if (req.user.role === 'owner') { if (!/^https:\/\//.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(url)) return res.status(400).json({ error: 'Нужен адрес https://…' }); }
+    else { try { if (!/^https:\/\//.test(url)) throw new Error('Нужен адрес https://…'); await assertPublicUrl(url); } catch (e) { return res.status(400).json({ error: e.message }); } }
     const headers = {};
     if (b.token) headers[String(b.header || 'Authorization').slice(0, 40)] = (b.header && !/^authorization$/i.test(b.header)) ? String(b.token) : `Bearer ${String(b.token).replace(/^Bearer\s+/i, '')}`;
     const id = Number(db.prepare('INSERT INTO mcp_servers(user_id,name,url,headers,created_at) VALUES (?,?,?,?,?)').run(req.user.id, String(b.name || url).slice(0, 60), url, JSON.stringify(headers), now()).lastInsertRowid);

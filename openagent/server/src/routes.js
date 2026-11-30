@@ -21,6 +21,13 @@ import { searchRepos, installFromGithub } from './skills.js';
 import { resolvePath } from './workspace.js';
 import { spawn } from 'node:child_process';
 import { listSites, deleteSite } from './sites.js';
+import { cleanEnv } from './envclean.js';
+import { assertPublicUrl } from './safeurl.js';
+
+/** Системные каталоги, которые нельзя удалить даже владельцу одним неверным вызовом. */
+const PROTECTED = new Set(['/', '/bin', '/boot', '/dev', '/etc', '/home', '/lib', '/lib64', '/opt', '/proc', '/root', '/run', '/sbin', '/srv', '/sys', '/usr', '/var', '/mnt', '/media']);
+const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;     // безопасное экранирование для bash
+const GIT_SAFE = ['-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', '-c', 'protocol.file.allow=user'];
 
 export const api = Router();
 api.use(requireAuth);
@@ -156,10 +163,15 @@ api.get('/conversations/:id/stream', async (req, res) => {
 });
 
 // ---------- файлы ----------
+const USER_FILE_MAX = 100 * 1048576, USER_QUOTA = 2 * 1024 * 1048576;   // для не-владельцев: файл ≤100 МБ, всего ≤2 ГБ на пользователя
 api.post('/files', diskUpload.array('file', 20), (req, res) => {
   const ws = workspaceOf(req.user.id);
   const out = [];
+  const owner = req.user.role === 'owner';
+  let used = owner ? 0 : (db.prepare('SELECT COALESCE(SUM(size),0) s FROM files WHERE user_id=?').get(req.user.id).s || 0);
   for (const f of req.files || []) {
+    if (!owner && (f.size > USER_FILE_MAX || used + f.size > USER_QUOTA)) { try { fs.unlinkSync(f.path); } catch {} continue; }   // лимит: временный файл не оставляем
+    used += f.size;
     const id = crypto.randomBytes(12).toString('hex');
     const name = path.basename(Buffer.from(f.originalname, 'latin1').toString('utf8')).replace(/[^\p{L}\p{N}._ ()-]/gu, '_') || 'file';
     const dest = path.join(ws, 'uploads', `${id.slice(0, 6)}_${name}`);
@@ -427,7 +439,7 @@ api.post('/agents/:id/chat', (req, res) => {          // обычный чат �
 });
 api.post('/oauth/google/start', (req, res) => { try { res.json({ url: googleStartUrl(req.user.id, req.body?.services) }); } catch (e) { res.status(400).json({ error: e.message }); } });
 api.get('/integrations', (req, res) => res.json(connCatalog(req.user.id)));
-api.put('/integrations/:id', (req, res) => { try { saveCreds(req.user.id, req.params.id, req.body?.fields || {}); res.json({ ok: true }); } catch (e) { res.status(400).json({ error: e.message }); } });
+api.put('/integrations/:id', async (req, res) => { try { if (req.user.role !== 'owner') for (const k of ['url', 'base_url', 'webhook_url']) { const v = String(req.body?.fields?.[k] || '').trim(); if (v && v !== '••••••') await assertPublicUrl(/^[a-z]+:/i.test(v) ? v.replace(/^webcal:/i, 'https:') : 'https://' + v); } saveCreds(req.user.id, req.params.id, req.body?.fields || {}); res.json({ ok: true }); } catch (e) { res.status(400).json({ error: e.message }); } });
 api.delete('/integrations/:id', async (req, res) => { await removeCreds(req.user.id, req.params.id); res.json({ ok: true }); });
 api.post('/integrations/:id/test', async (req, res) => res.json({ result: await testConnector(req.user.id, req.params.id) }));
 
@@ -474,19 +486,25 @@ api.put('/fs/file', (req, res) => {
   catch (e) { res.status(400).json({ error: e.message }); }
 });
 api.delete('/fs', (req, res) => {
-  try { const p = resolvePath(req.user, req.query.path); if (p === workspaceOf(req.user.id)) throw new Error('Нельзя удалить корень'); fs.rmSync(p, { recursive: true, force: true }); res.json({ ok: true }); }
+  try {
+    const p = resolvePath(req.user, req.query.path);
+    const ws = workspaceOf(req.user.id);
+    if (p === ws) throw new Error('Нельзя удалить корень');
+    if (PROTECTED.has(p) || p === path.resolve(config.dataDir) || p === path.resolve(config.workspacesDir) || p === path.dirname(ws) || (ws.startsWith(p + path.sep))) throw new Error('Этот каталог защищён от удаления');
+    fs.rmSync(p, { recursive: true, force: true }); res.json({ ok: true });
+  }
   catch (e) { res.status(400).json({ error: e.message }); }
 });
 
 // ---------- терминал (только владелец) ----------
 api.post('/exec', (req, res) => {
   if (req.user.role !== 'owner') return res.status(403).json({ error: 'Терминал доступен только владельцу' });
-  const cwd = resolvePath(req.user, req.body.cwd || '.');
-  const env = { ...process.env, TERM: 'dumb', GIT_TERMINAL_PROMPT: '0' };
-  for (const k of ['JWT_SECRET', 'SMTP_PASS', 'RIVER_API_KEY', 'MISTRAL_API_KEY', 'DEEPGRAM_API_KEY', 'FISH_API_KEY', 'TURNSTILE_SECRET']) delete env[k];
+  if (typeof req.body.command !== 'string' || !req.body.command.trim()) return res.status(400).json({ error: 'Пустая команда' });
+  let cwd; try { cwd = resolvePath(req.user, req.body.cwd || '.'); } catch (e) { return res.status(400).json({ error: e.message }); }
+  const env = cleanEnv(process.env, { TERM: 'dumb', GIT_TERMINAL_PROMPT: '0' });
   const gh = db.prepare('SELECT github_token FROM users WHERE id=?').get(req.user.id);
   if (gh?.github_token) { env.GITHUB_TOKEN = gh.github_token; env.GH_TOKEN = gh.github_token; }
-  const script = `cd ${JSON.stringify(cwd)} 2>/dev/null\n${req.body.command}\n__rc=$?\necho\necho "__OA_CWD__$(pwd) $__rc"`;
+  const script = `cd ${shq(cwd)} 2>/dev/null\n${req.body.command}\n__rc=$?\necho\necho "__OA_CWD__$(pwd) $__rc"`;
   const p = spawn('bash', ['-lc', script], { env, detached: true });
   res.set({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
   p.stdout.on('data', (d) => res.write(d)); p.stderr.on('data', (d) => res.write(d));
@@ -520,8 +538,7 @@ api.post('/run', (req, res) => {
   const dir = path.join(workspaceOf(req.user.id), 'snippets'); fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `run_${Date.now()}${cmd[0] === 'node' ? '.js' : cmd[0] === 'bash' ? '.sh' : '.py'}`);
   fs.writeFileSync(file, String(req.body.code || '').slice(0, 100000));
-  const env = { ...process.env, MPLBACKEND: 'Agg', TERM: 'dumb' };
-  for (const k of ['JWT_SECRET', 'SMTP_PASS', 'RIVER_API_KEY', 'MISTRAL_API_KEY', 'DEEPGRAM_API_KEY', 'FISH_API_KEY', 'TURNSTILE_SECRET', 'COARENA_API_KEY']) delete env[k];
+  const env = cleanEnv(process.env, { MPLBACKEND: 'Agg', TERM: 'dumb' });
   const p = spawn(cmd[0], [...cmd.slice(1), file], { cwd: dir, env, detached: true });
   let out = ''; const push = (d) => { out += d; if (out.length > 60000) out = out.slice(-40000); };
   p.stdout.on('data', push); p.stderr.on('data', push);
@@ -558,7 +575,7 @@ api.get('/system', (req, res) => {
 });
 
 // ---------- git-панель (только владелец) ----------
-const gitIn = (p, args) => { const r = spawnSync('git', args, { cwd: p, encoding: 'utf8', timeout: 20000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }); return { ok: r.status === 0, out: (r.stdout || '') + (r.stderr || '') }; };
+const gitIn = (p, args) => { const r = spawnSync('git', [...GIT_SAFE, ...args], { cwd: p, encoding: 'utf8', timeout: 20000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }); return { ok: r.status === 0, out: (r.stdout || '') + (r.stderr || '') }; };
 api.get('/git', (req, res) => {
   if (req.user.role !== 'owner') return res.status(403).json({ error: 'Только для владельца' });
   try {
@@ -596,7 +613,7 @@ api.post('/git/:action', (req, res) => {
     else if (req.params.action === 'pull') r = gitIn(p, ['pull', '--ff-only']);
     else if (req.params.action === 'push') {
       const askpass = path.resolve(config.dataDir, 'git-askpass.sh');
-      const x = spawnSync('git', ['push'], { cwd: p, encoding: 'utf8', timeout: 60000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: askpass, GITHUB_TOKEN: tok || '' } });
+      const x = spawnSync('git', [...GIT_SAFE, 'push'], { cwd: p, encoding: 'utf8', timeout: 60000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: askpass, GITHUB_TOKEN: tok || '' } });
       r = { ok: x.status === 0, out: (x.stdout || '') + (x.stderr || '') };
     } else return res.status(400).json({ error: 'Неизвестное действие' });
     res.json({ ok: r.ok, output: r.out.slice(-1500) });
@@ -640,8 +657,9 @@ api.post('/projects', async (req, res) => {
     if (req.user.role !== 'owner') return res.status(403).json({ error: 'Клонирование доступно только владельцу' });
     const tok = db.prepare('SELECT github_token FROM users WHERE id=?').get(req.user.id)?.github_token;
     const url = /^[\w.-]+\/[\w.-]+$/.test(repo) ? `https://github.com/${repo}.git` : repo;
+    if (!/^(https:\/\/|git@[\w.-]+:|ssh:\/\/)/.test(url)) { fs.rmSync(dir, { recursive: true, force: true }); return res.status(400).json({ error: 'Нужен адрес вида owner/repo или https://…' }); }   // «--upload-pack=…» и ext:: раньше исполнялись как команды
     const askpass = path.resolve(config.dataDir, 'git-askpass.sh');
-    const r2 = spawnSync('git', ['clone', '--depth', '50', url, '.'], { cwd: dir, encoding: 'utf8', timeout: 180000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: askpass, GITHUB_TOKEN: tok || '' } });
+    const r2 = spawnSync('git', [...GIT_SAFE, 'clone', '--depth', '50', '--', url, '.'], { cwd: dir, encoding: 'utf8', timeout: 180000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: askpass, GITHUB_TOKEN: tok || '' } });
     if (r2.status !== 0) { fs.rmSync(dir, { recursive: true, force: true }); return res.status(400).json({ error: `Не удалось клонировать: ${(r2.stderr || '').slice(-200)}` }); }
     note = 'клонирован';
   }

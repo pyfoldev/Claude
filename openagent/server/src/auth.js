@@ -41,10 +41,11 @@ function issueToken(email, name) {
 }
 
 const ipHits = new Map();
-const limited = (ip, max = 10) => {
-  const t = now(); const arr = (ipHits.get(ip) || []).filter((x) => t - x < 3600e3);
-  arr.push(t); ipHits.set(ip, arr); return arr.length > max;
+const limited = (ip, max = 10, bucket = 'send') => {
+  const key = `${bucket}:${ip}`, t = now(); const arr = (ipHits.get(key) || []).filter((x) => t - x < 3600e3);
+  arr.push(t); ipHits.set(key, arr); return arr.length > max;
 };
+setInterval(() => { const t = now(); for (const [k, v] of ipHits) if (!v.some((x) => t - x < 3600e3)) ipHits.delete(k); }, 600e3).unref();   // иначе карта растёт вечно
 
 authRouter.get('/config', (_req, res) => {
   res.json({
@@ -82,6 +83,7 @@ authRouter.post('/send-code', async (req, res) => {
 });
 
 authRouter.post('/verify', (req, res) => {
+  if (limited(req.ip, 30, 'verify')) return res.status(429).json({ error: 'Слишком много попыток' });
   const email = String(req.body.email || '').trim().toLowerCase();
   const code = String(req.body.code || '').trim();
   const row = db.prepare('SELECT * FROM otps WHERE email=?').get(email);
@@ -110,7 +112,8 @@ export function requireAuth(req, res, next) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7) : req.query.token;
   try {
-    const { uid } = jwt.verify(token, config.jwtSecret);
+    const { uid, g } = jwt.verify(token, config.jwtSecret);
+    if (g) throw new Error('state-токен не годится для входа');   // подписанный state Google OAuth нельзя использовать как токен сессии
     const u = db.prepare('SELECT * FROM users WHERE id=?').get(uid);
     if (!u) throw new Error('no user');
     u.role = isOwnerEmail(u.email) ? 'owner' : 'user';

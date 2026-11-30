@@ -1,12 +1,26 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
 const env = process.env;
 const list = (v) => (v || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+
+/** Секрет подписи токенов. Не задан или стандартный — генерируем случайный и сохраняем в DATA_DIR, чтобы токены не подделывались и переживали перезапуск. */
+function resolveJwtSecret() {
+  const v = env.JWT_SECRET;
+  if (v && v.length >= 16 && !/^(change-me|dev-insecure)/.test(v)) return v;
+  const file = path.resolve(env.DATA_DIR || './data', '.jwt_secret');
+  try { const t = fs.readFileSync(file, 'utf8').trim(); if (t.length >= 32) return t; } catch {}
+  const t = crypto.randomBytes(48).toString('hex');
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, t, { mode: 0o600 }); } catch {}
+  return t;
+}
 
 export const config = {
   port: +env.PORT || 8787,
   publicUrl: env.PUBLIC_URL || '',
   dataDir: env.DATA_DIR || './data',
   workspacesDir: env.WORKSPACES_DIR || './workspaces',
-  jwtSecret: env.JWT_SECRET || 'dev-insecure-secret',
+  jwtSecret: resolveJwtSecret(),
   ownerEmails: list(env.OWNER_EMAILS),
   allowedEmails: list(env.ALLOWED_EMAILS),
   openRegistration: env.OPEN_REGISTRATION === 'true',
@@ -65,4 +79,4 @@ export const isOwnerEmail = (email) => config.ownerEmails.includes(email.toLower
 export const isAllowedEmail = (email) =>
   config.openRegistration || isOwnerEmail(email) || config.allowedEmails.includes(email.toLowerCase());
 
-export const SERVER_V = 16;
+export const SERVER_V = 17;

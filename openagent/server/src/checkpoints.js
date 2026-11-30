@@ -71,7 +71,8 @@ export function listCheckpoints(dir, limit = 25) {
 }
 
 export function checkpointFiles(dir, hash) {
-  const r = git(dir, ['show', '--name-status', '--pretty=format:', hash]);
+  if (!/^[0-9a-f]{4,40}$/.test(String(hash))) return [];   // иначе «--output=/etc/…» превращался в запись произвольного файла
+  const r = git(dir, ['show', '--name-status', '--pretty=format:', String(hash), '--']);
   return r.ok ? r.out.split('\n').filter(Boolean).slice(0, 80).map((l) => ({ code: l.slice(0, 1), file: l.slice(2).trim() })) : [];
 }
 

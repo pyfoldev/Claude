@@ -14,10 +14,11 @@ import { mountShare } from './extras.js';
 import { attachWs } from './sttStream.js';
 import { gigaamUp } from './gigaam.js';
 
-if (!process.env.JWT_SECRET || /^(change-me|dev-insecure)/.test(process.env.JWT_SECRET)) console.error('⚠ JWT_SECRET не задан или стандартный — любой может подделать токен входа. Задайте длинную случайную строку в .env!');
+if (!process.env.JWT_SECRET || /^(change-me|dev-insecure)/.test(process.env.JWT_SECRET)) console.warn('ℹ JWT_SECRET не задан или стандартный — использую случайный секрет из DATA_DIR/.jwt_secret. Для нескольких серверов задайте свой в .env.');
+if (!config.turnstile.secret) console.warn('ℹ TURNSTILE_SECRET не задан — капча при входе отключена.');
 const app = express();
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '2mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));   // rawBody нужен для проверки подписи вебхука GitHub
 
 const pub = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 app.get('/captcha', (_req, res) => {
@@ -38,8 +39,9 @@ app.get('/models/phone.gguf', (req, res) => {
     if (!parts.length) continue;
     const files = parts.map((n) => path.join(d, n));
     res.setHeader('Content-Type', 'application/octet-stream'); res.setHeader('Content-Length', files.reduce((a, x) => a + fs.statSync(x).size, 0));
-    let i = 0; const next = () => { if (i >= files.length) return res.end(); const st = fs.createReadStream(files[i++]); st.on('error', () => res.destroy()); st.on('end', next); st.pipe(res, { end: false }); };
-    res.on('close', () => {}); return next();
+    let i = 0, cur = null; const next = () => { if (i >= files.length) return res.end(); cur = fs.createReadStream(files[i++]); cur.on('error', () => res.destroy()); cur.on('end', next); cur.pipe(res, { end: false }); };
+    res.on('close', () => { i = files.length; });   // клиент оборвал загрузку — дальше части не читаем
+    return next();
   }
   res.status(404).json({ error: 'phone.gguf не найден: положите файл в DATA_DIR/models/ или папку dist/phone-gguf с частями' });
 });
@@ -65,7 +67,12 @@ app.post('/hooks/:token', express.text({ type: '*/*', limit: '200kb' }), async (
 app.use('/auth', authRouter);
 app.get('/oauth/google/callback', googleCallback);
 app.use('/api', api);
-app.use((err, _req, res, _next) => { console.error(err); res.status(500).json({ error: err.message }); });
+app.use((err, _req, res, _next) => {
+  if (res.headersSent) return res.end();
+  const st = err.status || err.statusCode || 500;      // кривой JSON / слишком большое тело — это 400/413, а не 500
+  if (st >= 500) console.error(err);
+  res.status(st).json({ error: st >= 500 ? 'Внутренняя ошибка сервера' : err.message });
+});
 
 startScheduler();
 startAgentScheduler();

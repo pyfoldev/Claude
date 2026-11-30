@@ -27,6 +27,7 @@ import { createMission, updateMission, missionsText } from './missions.js';
 import { integrationToolDefs, runIntegration } from './integrations.js';
 import { team, rosterText, saveAgent, deleteAgent, agentNote, allowSet, getAgent } from './agents.js';
 import { assertPublicUrl, safeFetch } from './safeurl.js';
+import { cleanEnv } from './envclean.js';
 import { saveMemory, searchMemories, forgetMemory } from './memory.js';
 
 const OUT_LIMIT = 3500;
@@ -200,14 +201,20 @@ function riskCheck(args, ctx) {
   if (!why) return null;
   return `ОТКАЗАНО (режим «спрашивать»): команда выглядит рискованной или долгоживущей («${String(why).trim()}»). Не выполняй её сам. Вызови ask_user с вопросом и вариантами «Да, выполнить» / «Нет, не надо». Повтори команду с confirmed=true только после явного «Да» от пользователя. Если пользователь просил запустить что-то ОДИН РАЗ — запусти на переднем плане с timeout и без nohup/background.`;
 }
+const MAX_READ = 20 * 1048576;   // читать/править целиком файлы больше 20 МБ нельзя: readFileSync съедает память сервера
 const trunc = (s, n = OUT_LIMIT) => (s.length > n ? `[... обрезано ${s.length - n} символов ...]\n${s.slice(-n)}` : s);
 
 function shellEnv(user) {
-  const env = { ...process.env, TERM: 'dumb', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: askpassPath(), DEBIAN_FRONTEND: 'noninteractive' };
-  delete env.JWT_SECRET; delete env.SMTP_PASS; delete env.RIVER_API_KEY; delete env.MISTRAL_API_KEY; delete env.DEEPGRAM_API_KEY; delete env.FISH_API_KEY; delete env.TURNSTILE_SECRET;
+  const env = cleanEnv(process.env, { TERM: 'dumb', GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: askpassPath(), DEBIAN_FRONTEND: 'noninteractive' });   // секреты сервера (любые *_KEY/*_TOKEN/*_SECRET…) в shell не попадают
   const u = db.prepare('SELECT github_token FROM users WHERE id=?').get(user.id);
   if (u?.github_token) { env.GITHUB_TOKEN = u.github_token; env.GH_TOKEN = u.github_token; }
   return env;
+}
+
+/** Логи фоновых процессов старше 3 суток удаляются (раньше копились в папке пользователя бесконечно). */
+function pruneBgLogs(ws) {
+  try { for (const n of fs.readdirSync(ws)) if (/^\.bg-\d+\.log$/.test(n)) { const f = path.join(ws, n); if (Date.now() - fs.statSync(f).mtimeMs > 3 * 864e5) fs.rmSync(f, { force: true }); } } catch {}
+  for (const [pid, j] of jobs) if (Date.now() - j.started > 7 * 864e5) jobs.delete(pid);
 }
 
 function runBash(user, args, ctx) {
@@ -216,6 +223,7 @@ function runBash(user, args, ctx) {
     const cwd = args.cwd ? resolvePath(user, args.cwd, ctx.cwd) : (ctx.cwd || ws);
     const timeout = Math.min(Math.max(+args.timeout || 120, 1), 3600) * 1000;
     if (args.background) {
+      pruneBgLogs(ws);
       const log = path.join(ws, `.bg-${Date.now()}.log`);
       const out = fs.openSync(log, 'a');
       const p = spawn('bash', ['-lc', args.command], { cwd, env: shellEnv(user), detached: true, stdio: ['ignore', out, out] });
@@ -300,8 +308,8 @@ async function runPython(user, args, ctx) {
     p.stdout.on('data', push); p.stderr.on('data', push);
     const kill = () => { try { process.kill(-p.pid, 'SIGKILL'); } catch {} };
     const timer = setTimeout(() => { kill(); buf += '\n[таймаут]'; }, Math.min(Math.max(+args.timeout || 60, 1), 300) * 1000);
-    ctx.signal?.addEventListener('abort', kill);
-    p.on('close', (code) => { clearTimeout(timer); resolve(`${trunc(buf) || '(нет вывода)'}\n[exit ${code}]`); });
+    ctx.signal?.addEventListener('abort', kill, { once: true });
+    p.on('close', (code) => { clearTimeout(timer); ctx.signal?.removeEventListener('abort', kill); resolve(`${trunc(buf) || '(нет вывода)'}\n[exit ${code}]`); });
     p.on('error', (e) => { clearTimeout(timer); resolve(`Ошибка запуска python3: ${e.message}`); });
   });
   try { fs.unlinkSync(script); } catch {}
@@ -342,6 +350,7 @@ async function runTool0(user, name, args, ctx) {
       case 'tasks': return tasksTool(user, args);
       case 'bash': {
         if (user.role !== 'owner') return 'Ошибка: shell недоступен для этого аккаунта.';
+        if (typeof args.command !== 'string' || !args.command.trim()) return 'Ошибка: не указана команда (command)';
         { const r = riskCheck(args, ctx); if (r) return r; }
         if (ctx.automation) args = { ...args, background: false, timeout: Math.min(+args.timeout || 120, 300) };
         return await runBash(user, args, ctx);
@@ -349,6 +358,7 @@ async function runTool0(user, name, args, ctx) {
       case 'read_file': {
         const p = resolvePath(user, args.path, ctx.cwd);
         let raw;
+        { const sz = fs.statSync(p).size; if (sz > MAX_READ && !AUDIO_EXT.test(p) && !DOC_EXT.test(p)) return `Ошибка: файл ${Math.round(sz / 1048576)} МБ — слишком большой для чтения целиком; используй grep, bash (head/tail/sed -n) или offset/limit через bash.`; }
         if (AUDIO_EXT.test(p)) { ctx.onOutput?.('Расшифровываю аудио…'); const t = await transcribeFile(p); if (!t.text) return `Ошибка: ${t.error || 'речь не распознана'}`; raw = t.text; }
         else if (DOC_EXT.test(p)) { const d = extractText(p, p); if (!d?.text) return `Ошибка: ${d?.error || d?.note || 'не удалось извлечь текст'}`; raw = d.text; } else { const b = fs.readFileSync(p); if (b.subarray(0, 4000).includes(0)) return `Ошибка: бинарный файл неизвестного формата (${path.extname(p) || 'без расширения'}, ${b.length} Б)`; raw = b.toString('utf8'); }
         const lines = raw.split('\n');
@@ -361,6 +371,7 @@ async function runTool0(user, name, args, ctx) {
         for (const rel of (args.paths || []).slice(0, 12)) {
           try {
             const p = resolvePath(user, rel, ctx.cwd);
+            if (!DOC_EXT.test(p) && fs.statSync(p).size > MAX_READ) throw new Error('файл слишком большой (>20 МБ)');
             const raw = DOC_EXT.test(p) ? (extractText(p, p)?.text || '') : fs.readFileSync(p, 'utf8');
             const lines = raw.split('\n'); const lim = args.limit || 120;
             let body = lines.slice(0, lim).map((l, i) => `${i + 1}\t${l.slice(0, 600)}`).join('\n') + (lines.length > lim ? `\n[… ещё ${lines.length - lim} строк]` : '');
@@ -373,6 +384,7 @@ async function runTool0(user, name, args, ctx) {
       }
       case 'multi_edit': {
         const p = resolvePath(user, args.path, ctx.cwd);
+        if (fs.statSync(p).size > MAX_READ) return 'Ошибка: файл слишком большой для правки (>20 МБ)';
         let src = fs.readFileSync(p, 'utf8'); let applied = 0;
         for (const [i, e] of (args.edits || []).entries()) {
           if (typeof e.old !== 'string' || !e.old) return `Ошибка в правке #${i + 1}: не указан old`;
@@ -386,12 +398,14 @@ async function runTool0(user, name, args, ctx) {
       }
       case 'write_file': {
         const p = resolvePath(user, args.path, ctx.cwd);
+        if (user.role !== 'owner' && Buffer.byteLength(String(args.content ?? '')) > 10 * 1048576) return 'Ошибка: файл больше 10 МБ';
         fs.mkdirSync(path.dirname(p), { recursive: true });
         fs.writeFileSync(p, args.content ?? '');
         return `Записано ${Buffer.byteLength(args.content ?? '')} байт в ${p}. Перечитывать не нужно.`;
       }
       case 'edit_file': {
         const p = resolvePath(user, args.path, ctx.cwd);
+        if (fs.statSync(p).size > MAX_READ) return 'Ошибка: файл слишком большой для правки (>20 МБ)';
         const src = fs.readFileSync(p, 'utf8');
         if (typeof args.old !== 'string' || !args.old) return 'Ошибка: не указан фрагмент old (что заменить)';
         const n = src.split(args.old).length - 1;
@@ -413,7 +427,7 @@ async function runTool0(user, name, args, ctx) {
         return trunc(outs.join('\n---\n'), qs.length > 1 ? 7000 : 4500);
       case 'web_fetch': {
         if (user.role !== 'owner') await assertPublicUrl(args.url);
-        const p = await fetchPage(args.url, { signal: ctx.signal, max: Math.min(args.max_chars || 4000, 15000) });
+        const p = await fetchPage(args.url, { signal: ctx.signal, max: Math.min(args.max_chars || 4000, 15000), safe: user.role !== 'owner' });
         return p.error ? `Ошибка: ${p.error}` : `# ${p.title}\n${p.url}\n\n${p.text}`;
       }
       case 'grep': {

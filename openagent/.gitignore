@@ -13,3 +13,4 @@ android/app/build/
 *.db-*
 server/src/data/
 node_modules
+android/.kotlin/

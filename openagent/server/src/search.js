@@ -1,4 +1,5 @@
 import { config } from './config.js';
+import { safeFetch } from './safeurl.js';
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 const decode = (s) => s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&nbsp;/g, ' ')
@@ -12,11 +13,13 @@ function timeout(ms, signal) {
   return { signal: ac.signal, done: () => clearTimeout(t) };
 }
 
-async function get(url, ms = 9000, signal, headers = {}) {
+async function get(url, ms = 9000, signal, headers = {}, safe = false) {
   const t = timeout(ms, signal);
   try {
-    const r = await fetch(url, { signal: t.signal, headers: { 'User-Agent': UA, 'Accept-Language': 'ru,en;q=0.8', ...headers }, redirect: 'follow' });
-    return { ok: r.ok, status: r.status, type: r.headers.get('content-type') || '', text: await r.text() };
+    const init = { signal: t.signal, headers: { 'User-Agent': UA, 'Accept-Language': 'ru,en;q=0.8', ...headers } };
+    // страницы из выдачи и адреса от пользователя — только публичные (иначе редирект уводил на внутренние адреса сервера)
+    const r = safe ? await safeFetch(url, init) : await fetch(url, { ...init, redirect: 'follow' });
+    return { ok: r.ok, status: r.status, type: r.headers.get('content-type') || '', text: (await r.text()).slice(0, 3e6) };
   } finally { t.done(); }
 }
 
@@ -82,8 +85,8 @@ export function readable(html) {
   return { title, text };
 }
 
-export async function fetchPage(url, { signal, max = 12000 } = {}) {
-  const r = await get(url, 10000, signal);
+export async function fetchPage(url, { signal, max = 12000, safe = true } = {}) {
+  let r; try { r = await get(url, 10000, signal, {}, safe); } catch (e) { return { url, error: e.message }; }
   if (!r.ok) return { url, error: `HTTP ${r.status}` };
   if (!/html|text|json|xml/.test(r.type)) return { url, error: `Тип ${r.type} — скачай через bash` };
   if (!/html/.test(r.type)) return { url, title: '', text: r.text.slice(0, max) };
