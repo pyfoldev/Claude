@@ -29,9 +29,11 @@ const EFFORT_HINT = {
   low: 'Отвечай очень коротко, минимум шагов.',
   high: 'Действуй тщательно: план через todo_write, проверяй результат.',
 };
-const HISTORY_BUDGET = 16000;  // символов истории до суммаризации (≈6–7k токенов)
-const KEEP_RECENT = 7000;
-const MAXTOK = { voice: 250, chat: 2200, code: 6000 };
+// Бюджеты подняты: прежние (16k символов истории, 10 последних сообщений, ответ ≤2200 токенов) обрезали контекст и ответы — агент «забывал» начало задачи и недописывал.
+// Стоимость держит стабильный префикс (кэш провайдера) и бесплатная выжимка старого «ходом работы», а не урезание.
+const HISTORY_BUDGET = 30000;  // символов истории до суммаризации (≈11–12k токенов)
+const KEEP_RECENT = 13000;
+const MAXTOK = { voice: 250, chat: 4000, code: 8000 };
 
 /** Рабочая папка чата: проект (общая) или своя папка Code-чата. */
 export function cwdFor(user, conv, project) {
@@ -156,7 +158,7 @@ function rowToLlm(user, r, withImages) {
     if (r.tool_calls) m.tool_calls = JSON.parse(r.tool_calls).map((c) => ({ ...c, function: { ...c.function, arguments: slimArgs(c.function.arguments, 1500) } }));
   } else if (r.role === 'tool') {
     m.tool_call_id = r.tool_call_id;
-    m.content = clip(r.content, 2000);
+    m.content = clip(r.content, 3000);
   }
   return m;
 }
@@ -193,7 +195,7 @@ async function maybeSummarize(conv) {
 }
 
 /** Свежие сообщения — дословно, всё что старше — коротким «ходом работы» без обращения к модели (бесплатно). Граница хранится в БД и сдвигается порциями — выжимка стабильна и кэш префикса не рвётся. */
-const KEEP_ROWS = 10, SHIFT_AT = 10;
+const KEEP_ROWS = 14, SHIFT_AT = 10;
 function digestRows(rows) {
   const L = [];
   const brief = (t, n) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, n);
@@ -423,6 +425,8 @@ export function startRun(user, conv, text, attachments, opts = {}) {
       let fallbacks = mkFallbacks(prov, model);
       const onRetry = ({ attempt, delay, status, model: m, switched }) => emit('status', { text: status === -1 ? `Очередь лимита провайдера — жду ~${Math.ceil(delay / 1000)} с…` : `${status === 429 ? 'Лимит запросов' : 'Сбой связи'} — повтор ${attempt} через ${Math.ceil(delay / 1000)} с${switched ? ' (подберу другую модель)' : ''}…` });
       const heavy = tools.some((t) => ['html_app', 'write_file', 'draw_svg', 'deploy_site'].includes(t.function.name));
+      // Авто: простая короткая реплика без инструментов не требует долгого «обдумывания» — просим у модели минимальное рассуждение. В промт «отвечай очень коротко» это НЕ добавляется (качество текста прежнее).
+      const reasonEffort = effort === 'auto' && !voice && !automation && conv.mode === 'chat' && tools.length === 0 && String(text || '').length < 220 && !attachments?.length ? 'low' : effort;
       const maxTokens = voice ? MAXTOK.voice : conv.mode === 'code' || heavy ? MAXTOK.code : MAXTOK.chat;
       const startedAt = userRow.id;
 
@@ -464,6 +468,8 @@ export function startRun(user, conv, text, attachments, opts = {}) {
         recordRun(ag.id, out);
         return `Ответ агента «${ag.name}»:\n${out}`;
       };
+      const MUTATING = new Set(['bash', 'python', 'write_file', 'edit_file', 'multi_edit', 'create_file', 'edit_document', 'process', 'deploy_site']);
+      const REPEAT_SAFE = new Set(['web_search', 'web_fetch', 'read_file', 'read_files', 'list_dir', 'grep', 'glob', 'memory_search', 'lookup', 'calculate', 'list_sites', 'schedule_list', 'agent_list', 'skill_load']);
       const PAR = new Set(['web_search', 'web_fetch', 'read_file', 'list_dir', 'memory_search', 'grep', 'glob', 'http_request', 'delegate']);
       const seen = (run.seen ||= new Map());
       const counters = (run.counters ||= { search: 0, bashRead: 0 });
@@ -472,11 +478,12 @@ export function startRun(user, conv, text, attachments, opts = {}) {
         try { args = JSON.parse(call.function.arguments || '{}'); } catch {}
         const sig = call.function.name + call.function.arguments;
         const n = (seen.get(sig) || 0) + 1; seen.set(sig, n);
-        if (call.function.name === 'web_search' && ++counters.search > (effort === 'high' || /подробн|глубок|исследу|разбер|сравни|обзор|все источники|deep|research/i.test(text || '') ? 8 : 3)) return { call, result: 'Поисков уже достаточно — ответь по найденному (если чего-то не хватает, скажи об этом честно).', files: [] };
-        if (n >= 3 && !['bash', 'process'].includes(call.function.name)) return { call, result: 'Этот же вызов уже выполнялся несколько раз с тем же результатом. Смени подход или заверши ответом.', files: [] };
+        if (call.function.name === 'web_search' && ++counters.search > (effort === 'high' || /подробн|глубок|исследу|разбер|сравни|обзор|все источники|deep|research/i.test(text || '') ? 12 : 6)) return { call, result: 'Поисков уже достаточно — ответь по найденному (если чего-то не хватает, скажи об этом честно).', files: [] };
+        // Тот же вызов с теми же аргументами: для чтения/поиска второй раз смысла нет (результат уже в разговоре) — не тратим время и токены; для остальных (кроме bash/process) — с третьего.
+        if ((n >= 2 && REPEAT_SAFE.has(call.function.name)) || (n >= 3 && !['bash', 'process'].includes(call.function.name))) return { call, result: 'Этот вызов с теми же аргументами уже выполнялся — результат выше в разговоре. Не повторяй: используй его, смени подход или заверши ответом.', files: [] };
         let lastEmit = 0, pending = '';
         const files = [];
-        if (snapP) await snapP;                                // контрольная точка «до» должна быть готова раньше первого изменения
+        if (snapP && MUTATING.has(call.function.name)) await snapP;   // контрольная точка «до» нужна только перед изменением — чтение и поиск не ждут git
         const result = await runTool(user, call.function.name, args, {
           signal: ac.signal, cwd, delegate, askAgent, agent: agentRow, automation, autonomy, userText: text, searchProvider: opts.search, phone: (a) => phoneCall(user.id, emit, a), endTurn: () => { ended = true; },
           attach: (f) => files.push(f),
@@ -519,7 +526,7 @@ export function startRun(user, conv, text, attachments, opts = {}) {
             memBlock ? `Что известно о пользователе:
 ${memBlock}` : '', `Сегодня ${new Date().toISOString().slice(0, 10)}.`,
           ].filter(Boolean).join('\n');
-          if (snapP) await snapP;
+          if (snapP) await Promise.race([snapP, new Promise((r) => setTimeout(r, 3000))]);   // снимок «до» не должен задерживать запуск надолго
           const addRow = (m) => { const r = insertMsg(conv.id, m); emit('message', { message: publicMessage(r) }); return r; };
           await runOpencode({ user, conv, cwd, text: (typeof attachmentsToContent(user, text, attachments, false) === 'string' ? attachmentsToContent(user, text, attachments, false) : text), model: ocModel, system: sys, signal: ac.signal, cb: {
             delta: (d) => { if (!run.partial) emit('status', { text: '' }); run.partial += d; emit('delta', { text: d }); },
@@ -546,7 +553,7 @@ ${memBlock}` : '', `Сегодня ${new Date().toISOString().slice(0, 10)}.`,
           const hist0 = db.prepare('SELECT * FROM messages WHERE conv_id=? AND id>? ORDER BY id').all(conv.id, conv.summarized_upto).filter((r) => !(r.role === 'assistant' && !r.content && !r.tool_calls));
           const all = buildMessages(user, conv.id, sysFn, hist0, isVision);
           const addRow = (m) => { const r = insertMsg(conv.id, m); emit('message', { message: publicMessage(r) }); return r; };
-          await runChatAI({ prov, model, system: all[0].content, messages: all.slice(1), toolDefs: tools, signal: ac.signal, maxSteps: MAX_STEPS, maxTokens, effort,
+          await runChatAI({ prov, model, system: all[0].content, messages: all.slice(1), toolDefs: tools, signal: ac.signal, maxSteps: MAX_STEPS, maxTokens, effort: reasonEffort, fallbacks, onRetry,
             execTool: async (call) => { const r = await execOne(call); step++; return r; }, shouldStop: () => ended,
             cb: {
               delta: (d) => { clearTimeout(slowT); if (!run.partial) emit('status', { text: '' }); run.partial += d; emit('delta', { text: d }); },
@@ -570,7 +577,7 @@ ${memBlock}` : '', `Сегодня ${new Date().toISOString().slice(0, 10)}.`,
         run.partial = '';
         if (autoLabel && step === 0) emit('status', { text: `Авто → ${autoLabel}` });
         const callLlm = () => chatStream({
-          prov, effort, messages, tools, signal: ac.signal, model, maxTokens, fallbacks, onRetry, failFast: alts.length > 0,
+          prov, effort: reasonEffort, messages, tools, signal: ac.signal, model, maxTokens, fallbacks, onRetry, failFast: alts.length > 0,
           onUsage: (u) => { usageAcc.prompt += u.prompt_tokens || 0; usageAcc.completion += u.completion_tokens || 0; usageAcc.cached += u.prompt_tokens_details?.cached_tokens || 0; usageAcc.calls++; },
           onText: (d) => { clearTimeout(slowT); if (!run.partial) emit('status', { text: '' }); run.partial += d; emit('delta', { text: d }); },
           onThink: () => { if (!run.partial) emit('status', { text: 'Думаю…' }); },

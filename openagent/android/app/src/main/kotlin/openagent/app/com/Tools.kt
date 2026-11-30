@@ -593,6 +593,8 @@ fun urlFrom(text: String?): String? = text?.let { urlRe.find(it)?.value?.trimEnd
 fun LiveWeb(url: String, modifier: Modifier = Modifier, desktop: Boolean = false, reloadKey: Int = 0, onProgress: ((Int) -> Unit)? = null) {
     var view by remember { mutableStateOf<WebView?>(null) }
     AndroidView(factory = { c ->
+        var tries = 0; var failed = false                       // автоповторы загрузки на слабой сети: сначала молча пробуем снова, и только потом показываем ошибку
+        val ui = android.os.Handler(android.os.Looper.getMainLooper())
         WebView(c).apply {
             setBackgroundColor(android.graphics.Color.WHITE)   // как в браузере: сайты без своего фона не должны становиться чёрными
             settings.javaScriptEnabled = true; settings.domStorageEnabled = true
@@ -601,11 +603,14 @@ fun LiveWeb(url: String, modifier: Modifier = Modifier, desktop: Boolean = false
             settings.useWideViewPort = true; settings.loadWithOverviewMode = true
             settings.setSupportZoom(true); settings.builtInZoomControls = true; settings.displayZoomControls = false
             webViewClient = object : WebViewClient() {
+                override fun onPageFinished(v: WebView, u: String?) { if (!failed) tries = 0 else failed = false }
                 override fun onReceivedError(v: WebView, r: android.webkit.WebResourceRequest, e: android.webkit.WebResourceError) {
                     if (!r.isForMainFrame) return
-                    val msg = "${e.description} (${e.errorCode})".replace("<", "&lt;")
+                    failed = true
+                    if (tries < 4) { tries++; ui.postDelayed({ runCatching { v.loadUrl(url) } }, 1200L * tries * tries); return }   // 1,2 → 4,8 → 10,8 → 19 с
+                    val msg = (if (e.errorCode in listOf(-2, -6, -7, -8, -11)) "Нет связи с сервером — слабый интернет. " else "") + "${e.description} (${e.errorCode})".replace("<", "&lt;")
                     val u = r.url.toString().replace("<", "&lt;")
-                    v.loadDataWithBaseURL(null, "<body style='font-family:sans-serif;background:#18171b;color:#e8e6ec;padding:28px'><h2>Не удалось открыть сайт</h2><p style='color:#a9a6b3'>$msg</p><p style='word-break:break-all;color:#b9b0e0'>$u</p><p style='color:#a9a6b3'>Проверьте, что сайт опубликован и сервер доступен, затем нажмите «обновить».</p></body>", "text/html", "utf-8", null)
+                    v.loadDataWithBaseURL(null, "<body style='font-family:sans-serif;background:#18171b;color:#e8e6ec;padding:28px'><h2>Не удалось открыть сайт</h2><p style='color:#a9a6b3'>$msg</p><p style='word-break:break-all;color:#b9b0e0'>$u</p><p><a style='color:#b9b0e0;font-size:20px' href='${url.replace("'", "%27")}'>↻ Повторить</a></p><p style='color:#a9a6b3'>Проверьте, что сайт опубликован и сервер доступен, затем нажмите «обновить».</p></body>", "text/html", "utf-8", null)
                 }
                 override fun onReceivedHttpError(v: WebView, r: android.webkit.WebResourceRequest, e: android.webkit.WebResourceResponse) {
                     if (r.isForMainFrame && e.statusCode >= 400) v.loadDataWithBaseURL(null, "<body style='font-family:sans-serif;background:#18171b;color:#e8e6ec;padding:28px'><h2>Ошибка ${e.statusCode}</h2><p style='color:#a9a6b3'>Сервер ответил ошибкой на ${r.url.toString().replace("<", "&lt;")}</p></body>", "text/html", "utf-8", null)

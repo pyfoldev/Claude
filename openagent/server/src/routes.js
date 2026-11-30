@@ -127,9 +127,14 @@ api.post('/conversations/:id/edit', (req, res) => {
   rerun(req, res, row);
 });
 
+// Идемпотентность отправки: приложение на плохой сети повторяет запрос с тем же cid — сообщение не должно запускать агента дважды.
+const recentCids = new Map();   // `${convId}:${cid}` -> время
+setInterval(() => { const t = Date.now(); for (const [k, v] of recentCids) if (t - v > 10 * 60e3) recentCids.delete(k); }, 60e3).unref();
 api.post('/conversations/:id/send', (req, res) => {
   const conv = ownConv(req);
   if (!conv) return res.sendStatus(404);
+  const cid = req.body.cid ? `${conv.id}:${String(req.body.cid).slice(0, 64)}` : null;
+  if (cid && recentCids.has(cid)) return res.json({ ok: true, duplicate: true });
   const text = String(req.body.text || '').slice(0, 100000);
   const ids = Array.isArray(req.body.files) ? req.body.files.slice(0, 20) : [];
   const atts = ids.map((id) => db.prepare('SELECT * FROM files WHERE id=? AND user_id=?').get(String(id), req.user.id))
@@ -138,7 +143,7 @@ api.post('/conversations/:id/send', (req, res) => {
   // защита от двойной отправки (повтор запроса сетью/двойной тап): то же сообщение в последние 6 с без ответа — не дублируем
   const lastRow = db.prepare('SELECT role, content, created_at FROM messages WHERE conv_id=? ORDER BY id DESC LIMIT 1').get(conv.id);
   if (lastRow && lastRow.role === 'user' && lastRow.content === text && Date.now() - lastRow.created_at < 6000 && !atts.length) return res.json({ ok: true, duplicate: true });
-  try { startRun(req.user, conv, text, atts.length ? atts : null, { voice: !!req.body.voice, model: req.body.model, provider: req.body.provider, effort: req.body.effort, autonomy: req.body.autonomy, search: req.body.search }); res.json({ ok: true }); }
+  try { startRun(req.user, conv, text, atts.length ? atts : null, { voice: !!req.body.voice, model: req.body.model, provider: req.body.provider, effort: req.body.effort, autonomy: req.body.autonomy, search: req.body.search }); if (cid) recentCids.set(cid, Date.now()); res.json({ ok: true }); }
   catch (e) { res.status(409).json({ error: e.message }); }
 });
 

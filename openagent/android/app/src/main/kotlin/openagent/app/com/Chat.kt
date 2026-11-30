@@ -641,6 +641,7 @@ val PERSONAS = listOf("" to "Универсал", "dev" to "Инженер", "te
 @Composable
 fun InputBar(vm: AppVM) {
     var text by remember { mutableStateOf(vm.drafts[vm.convId] ?: "") }
+    LaunchedEffect(vm.unsent) { if (vm.unsent.isNotEmpty()) { text = vm.unsent; vm.unsent = "" } }
     LaunchedEffect(vm.convId) { text = vm.drafts[vm.convId] ?: "" }
     LaunchedEffect(text) { vm.drafts[vm.convId] = text }
     val ctx = LocalContext.current

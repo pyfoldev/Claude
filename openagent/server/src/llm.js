@@ -120,6 +120,39 @@ async function requestWithRetry(prov, baseBody, { signal, effort, onRetry, fallb
   }
 }
 
+/**
+ * fetch для AI SDK: то же, что делает requestWithRetry у встроенного цикла, — упреждающий лимитер по модели, очередь вместо лавины 429,
+ * повторы при 429/5xx/обрыве сети (с Retry-After и паузой), переход на запасную модель, повтор без reasoning_effort при 400.
+ * Раньше движок чата ходил напрямую с maxRetries:3 без лимитера и запасных моделей: на плохой сети и лимитах он просто падал.
+ */
+export function resilientFetch(prov, { fallbacks = [], onRetry, baseFetch, effort } = {}) {
+  const doFetch = baseFetch || prov.fetcher || fetch;
+  return async (url, init = {}) => {
+    let body; try { body = JSON.parse(init.body); } catch { return doFetch(url, init); }
+    const signal = init.signal;
+    const candidates = [body.model, ...fallbacks.filter((m) => m !== body.model)];
+    let withEffort = !!effort && prov.effort;
+    for (let attempt = 0; ; attempt++) {
+      const model = await pickModel(prov, candidates, signal, (w) => onRetry?.({ attempt: 0, delay: w, status: -1, model: candidates[0], switched: false }));
+      const b = { ...body, model, ...(withEffort ? { reasoning_effort: effort } : {}) };
+      let res = null, text = '', netErr = null;
+      try { res = await withSlot(prov.id || prov.baseUrl, maxConc(prov), () => doFetch(url, { ...init, body: JSON.stringify(b) })); }
+      catch (e) { if (signal?.aborted) throw e; netErr = e; }
+      if (res?.ok) return res;
+      if (res) text = await res.text().catch(() => '');
+      const status = res?.status || 0;
+      if (status === 400 && withEffort) { withEffort = false; continue; }                       // модель не знает reasoning_effort
+      const retryable = netErr ? true : RETRY_STATUS.has(status) && !(status === 429 && QUOTA.test(text));
+      if (!retryable || attempt >= MAX_RETRIES) throw new Error(netErr ? `${prov.name || 'Провайдер'}: нет связи (${netErr.cause?.code || netErr.message})` : friendly(prov, status, text));
+      const ra = retryAfterMs(res);
+      if (status === 429) coolDown(prov, model, Math.max(ra, 3000));
+      const delay = status === 429 ? Math.max(ra, 800) + Math.floor(Math.random() * 400) : BACKOFF[Math.min(attempt, BACKOFF.length - 1)] + Math.floor(Math.random() * 600);
+      onRetry?.({ attempt: attempt + 1, delay, status, model, switched: candidates.length > 1 });
+      await sleep(delay, signal);
+    }
+  };
+}
+
 // DeepSeek иногда выдаёт вызов инструмента своей текстовой разметкой («<｜DSML｜ invoke name=…>») вместо настоящего tool_calls — разбираем её сами и не показываем пользователю.
 const DSML_START = /<\s*[|｜]\s*DSML/;
 const DSML_PREFIXES = ['<｜DSML｜', '<|DSML|', '< | DSML', '<｜ DSML'];

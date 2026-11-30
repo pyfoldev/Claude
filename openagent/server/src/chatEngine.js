@@ -2,7 +2,7 @@
 // Инструменты и их выполнение (поиск, графики, файлы, телефон, память…) остаются нашими: SDK лишь ведёт диалог с моделью.
 import { streamText, tool, jsonSchema, stepCountIs } from 'ai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { ThinkFilter } from './llm.js';
+import { ThinkFilter, resilientFetch } from './llm.js';
 
 export const chatEngineOn = () => process.env.CHAT_ENGINE !== 'legacy';
 
@@ -35,12 +35,11 @@ const PAR = new Set(['web_search', 'web_fetch', 'read_file', 'list_dir', 'memory
  * cb: { delta(text), assistant(content, calls[{id,name,arguments}]), tool(id,name,content,files), usage(u) }
  * execTool(call{id,function:{name,arguments}}) → Promise<{result, files}>;  shouldStop() → bool (ask_user завершил ход)
  */
-export async function runChatAI({ prov, model, system, messages, toolDefs, execTool, shouldStop, signal, maxSteps, maxTokens, effort, cb }) {
-  const doFetch = prov.fetcher || fetch;
+export async function runChatAI({ prov, model, system, messages, toolDefs, execTool, shouldStop, signal, maxSteps, maxTokens, effort, fallbacks = [], onRetry, cb }) {
   const withEffort = prov.effort && ['low', 'high', 'max'].includes(effort);
   const provider = createOpenAICompatible({
     name: prov.id || 'provider', baseURL: prov.baseUrl, apiKey: prov.apiKey || 'none', headers: prov.headers, includeUsage: true,
-    fetch: withEffort ? (url, init) => { try { const b = JSON.parse(init.body); b.reasoning_effort = effort; init = { ...init, body: JSON.stringify(b) }; } catch {} return doFetch(url, init); } : doFetch,
+    fetch: resilientFetch(prov, { fallbacks, onRetry, effort: withEffort ? effort : null }),
   });
   let chain = Promise.resolve(); const files = new Map();
   const tools = {};
@@ -56,7 +55,7 @@ export async function runChatAI({ prov, model, system, messages, toolDefs, execT
     });
   }
   const result = streamText({
-    model: provider.chatModel(model), system, messages: toModelMessages(messages), tools, maxOutputTokens: Math.max(maxTokens || 0, prov.minTokens || 0) || undefined, abortSignal: signal, maxRetries: 3,
+    model: provider.chatModel(model), system, messages: toModelMessages(messages), tools, maxOutputTokens: Math.max(maxTokens || 0, prov.minTokens || 0) || undefined, abortSignal: signal, maxRetries: 0,   // повторы и запасные модели — в resilientFetch
     stopWhen: [stepCountIs(maxSteps), () => !!shouldStop?.()],
     experimental_repairToolCall: undefined,
   });

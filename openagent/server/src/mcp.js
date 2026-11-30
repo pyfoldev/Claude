@@ -104,7 +104,7 @@ export const mcpAllServers = (uid) => db.prepare('SELECT * FROM mcp_servers WHER
 export async function prepareMcp(uid) {
   const list = mcpServers(uid);
   if (!list.length) return;
-  await Promise.race([Promise.allSettled(list.map((s) => mcpTools(s).catch(() => null))), new Promise((r) => setTimeout(r, 6000))]);
+  await Promise.race([Promise.allSettled(list.map((s) => mcpTools(s).catch(() => null))), new Promise((r) => setTimeout(r, 1500))]);
 }
 
 /** Определения инструментов для модели (из кэша, синхронно). */

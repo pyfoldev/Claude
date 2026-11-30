@@ -167,8 +167,14 @@ class Store(ctx: Context) {
 }
 
 object SharedHttp {
-    val base: OkHttpClient by lazy { OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).writeTimeout(10, TimeUnit.MINUTES).build() }
-    val stream: OkHttpClient by lazy { base.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build() }
+    /**
+     * IPv4 первым: на сетях с «битым» IPv6 OkHttp по очереди ждал бы полный connectTimeout на каждом адресе — отсюда долгие зависания и «адрес недоступен» при слабом интернете.
+     * Подключение — 10 с (раньше 20), повторы — на уровне Api.exec.
+     */
+    private val ipv4First = object : Dns { override fun lookup(hostname: String): List<java.net.InetAddress> = Dns.SYSTEM.lookup(hostname).sortedBy { it is java.net.Inet6Address } }
+    val base: OkHttpClient by lazy { OkHttpClient.Builder().dns(ipv4First).connectTimeout(10, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES).writeTimeout(10, TimeUnit.MINUTES).retryOnConnectionFailure(true).build() }
+    /** SSE: сервер шлёт «: ping» каждые 15 с — тишина дольше 40 с значит мёртвое соединение (NAT/слабая сеть), и поток переподключается. Раньше readTimeout=0 висел вечно. */
+    val stream: OkHttpClient by lazy { base.newBuilder().readTimeout(40, TimeUnit.SECONDS).build() }
     val ws: OkHttpClient by lazy { base.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(20, TimeUnit.SECONDS).build() }
 }
 
@@ -199,10 +205,32 @@ class Api(private val store: Store) {
         return body
     }
 
-    private suspend fun exec(r: Request, client: OkHttpClient = http): String = withContext(Dispatchers.IO) {
-        try { client.newCall(r).execute().use { it.text() } }
-        catch (e: ApiException) { throw e }
-        catch (e: java.io.IOException) { throw ApiException("Нет связи с сервером: ${e.message}") }
+    private fun friendly(e: java.io.IOException): String = when (e) {
+        is java.net.UnknownHostException -> "Нет интернета или не находится адрес сервера"
+        is java.net.SocketTimeoutException -> "Сервер долго не отвечает — слабая связь"
+        is java.net.ConnectException -> "Не удаётся подключиться к серверу"
+        is javax.net.ssl.SSLException -> "Сбой защищённого соединения — проверьте интернет и время на телефоне"
+        else -> "Связь прервалась"
+    }
+
+    /**
+     * Запрос с повторами на плохой сети: GET и «запрос не дошёл» (нет DNS/соединения) повторяются сами с нарастающей паузой.
+     * Остальные POST повторяются только если idempotent=true (сервер дедуплицирует по cid), иначе можно было бы выполнить действие дважды.
+     */
+    private suspend fun exec(r: Request, client: OkHttpClient = http, retries: Int = 2, idempotent: Boolean = false): String = withContext(Dispatchers.IO) {
+        var last: ApiException? = null
+        for (attempt in 0..retries) {
+            try { return@withContext client.newCall(r).execute().use { it.text() } }
+            catch (e: ApiException) { if (r.method == "GET" && e.code in 502..504 && attempt < retries) last = e else throw e }
+            catch (e: java.io.IOException) {
+                val notSent = e is java.net.UnknownHostException || e is java.net.ConnectException
+                val safe = r.method == "GET" || r.method == "HEAD" || notSent || idempotent
+                last = ApiException(friendly(e))
+                if (!safe || attempt >= retries) throw last
+            }
+            delay(700L * (attempt + 1) * (attempt + 1))        // 0,7 с → 2,8 с → 6,3 с
+        }
+        throw last ?: ApiException("Нет связи с сервером")
     }
 
     private fun jsonBody(vararg kv: Pair<String, Any?>): RequestBody = buildJsonObject {
@@ -253,7 +281,8 @@ class Api(private val store: Store) {
     suspend fun deletePrompt(id: Int) { exec(req("/api/prompts/$id").delete().build()) }
     suspend fun usage(): Usage = get("/api/usage")
     suspend fun send(id: Int, text: String, files: List<String>, voice: Boolean = false, provider: String = "river", model: String = DEFAULT_MODEL, effort: String = "auto", askRisky: Boolean = true) {
-        exec(req("/api/conversations/$id/send").post(jsonBody("text" to text, "files" to files, "voice" to voice, "provider" to provider, "model" to model, "effort" to effort, "autonomy" to (if (askRisky) "ask" else "auto"), "search" to store.searchProvider)).build())
+        val cid = java.util.UUID.randomUUID().toString()        // один cid на все повторы: сервер не запустит агента дважды, если ответ потерялся по дороге
+        exec(req("/api/conversations/$id/send").post(jsonBody("cid" to cid, "text" to text, "files" to files, "voice" to voice, "provider" to provider, "model" to model, "effort" to effort, "autonomy" to (if (askRisky) "ask" else "auto"), "search" to store.searchProvider)).build(), retries = 3, idempotent = true)
     }
     suspend fun stop(id: Int) { exec(req("/api/conversations/$id/stop").post("{}".toRequestBody(jsonType)).build()) }
 

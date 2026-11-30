@@ -33,22 +33,24 @@ inline fun <T> tryC(block: () -> T): Result<T> = try { Result.success(block()) }
 
 class AppVM(app: Application) : AndroidViewModel(app) {
     val store = Store(app)
+    /** Необработанное исключение в корутине раньше роняло всё приложение («иногда вылетает»). Теперь — в лог и тост, приложение продолжает работать. */
+    private val safeHandler = CoroutineExceptionHandler { _, e -> android.util.Log.e("OA", "coroutine failed: ${e.message}", e); toast = "Ошибка: ${(e.message ?: e.javaClass.simpleName).take(90)}" }
     // ---- проекты / промпты / экспорт ----
     val projects = mutableStateListOf<Project>()
     var currentProject by mutableStateOf<Int?>(null)
     var newChatProject by mutableStateOf<Int?>(null)
-    fun loadProjects() = viewModelScope.launch { runCatching { api.projects() }.onSuccess { projects.clear(); projects.addAll(it) }.onFailure(::err) }
-    fun createProject(name: String, repo: String) = viewModelScope.launch { runCatching { api.createProject(name, repo) }.onFailure(::err); loadProjects().join() }
-    fun deleteProject(p: Project) = viewModelScope.launch { runCatching { api.deleteProject(p.id) }.onFailure(::err); if (currentProject == p.id) currentProject = null; if (newChatProject == p.id) newChatProject = null; loadProjects() }
+    fun loadProjects() = viewModelScope.launch(safeHandler) { runCatching { api.projects() }.onSuccess { projects.clear(); projects.addAll(it) }.onFailure(::err) }
+    fun createProject(name: String, repo: String) = viewModelScope.launch(safeHandler) { runCatching { api.createProject(name, repo) }.onFailure(::err); loadProjects().join() }
+    fun deleteProject(p: Project) = viewModelScope.launch(safeHandler) { runCatching { api.deleteProject(p.id) }.onFailure(::err); if (currentProject == p.id) currentProject = null; if (newChatProject == p.id) newChatProject = null; loadProjects() }
     fun useProject(p: Project?) {
         val id = convId
         if (id == null) { newChatProject = p?.id; currentProject = p?.id; toast = if (p != null) "Новый чат будет в проекте «${p.name}»" else "Без проекта"; return }
-        viewModelScope.launch { runCatching { api.setProject(id, p?.id) }.onSuccess { currentProject = p?.id; toast = if (p != null) "Чат привязан к «${p.name}»" else "Проект снят" }.onFailure(::err) }
+        viewModelScope.launch(safeHandler) { runCatching { api.setProject(id, p?.id) }.onSuccess { currentProject = p?.id; toast = if (p != null) "Чат привязан к «${p.name}»" else "Проект снят" }.onFailure(::err) }
     }
     val prompts = mutableStateListOf<PromptItem>()
-    fun loadPrompts() = viewModelScope.launch { runCatching { api.prompts() }.onSuccess { prompts.clear(); prompts.addAll(it) }.onFailure(::err) }
-    fun savePrompt(n: String, t: String) = viewModelScope.launch { runCatching { api.savePrompt(n, t) }.onFailure(::err); loadPrompts().join() }
-    fun deletePrompt(p: PromptItem) = viewModelScope.launch { runCatching { api.deletePrompt(p.id) }; prompts.remove(p) }
+    fun loadPrompts() = viewModelScope.launch(safeHandler) { runCatching { api.prompts() }.onSuccess { prompts.clear(); prompts.addAll(it) }.onFailure(::err) }
+    fun savePrompt(n: String, t: String) = viewModelScope.launch(safeHandler) { runCatching { api.savePrompt(n, t) }.onFailure(::err); loadPrompts().join() }
+    fun deletePrompt(p: PromptItem) = viewModelScope.launch(safeHandler) { runCatching { api.deletePrompt(p.id) }; prompts.remove(p) }
     fun exportChatText(): String = buildString {
         append("# ").append(convs.firstOrNull { it.id == convId }?.title ?: "Чат").append("\n\n")
         messages.forEach { m -> if (m.role == "user" && m.content.isNotBlank()) append("**Вы:** ").append(m.content).append("\n\n") else if (m.role == "assistant" && m.content.isNotBlank()) append(m.content).append("\n\n") }
@@ -83,7 +85,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         askShot = null; askScreenText = null
         val full = if (st != null) "$text\n\n[Текст, найденный на экране: ${st.take(1500)}]" else text
         if (shot == null) { send(full); return }
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             val app = getApplication<Application>()
             runCatching { attach(listOf(androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.files", shot))) }
             var w = 0; while ((uploading > 0 || attachments.isEmpty()) && w < 150) { delay(100); w++ }
@@ -93,8 +95,8 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     var showCp by mutableStateOf(false)
     var cpCount by mutableStateOf(0)
     var checkpoints by mutableStateOf<List<Checkpoint>>(emptyList())
-    fun loadCheckpoints() { val id = convId ?: return; viewModelScope.launch { runCatching { api.checkpoints(id) }.onSuccess { checkpoints = it }.onFailure(::err) } }
-    fun restoreCheckpoint(h: String) { val id = convId ?: return; viewModelScope.launch { runCatching { api.restoreCheckpoint(id, h) }.onSuccess { toast = "Файлы восстановлены" }.onFailure(::err) } }
+    fun loadCheckpoints() { val id = convId ?: return; viewModelScope.launch(safeHandler) { runCatching { api.checkpoints(id) }.onSuccess { checkpoints = it }.onFailure(::err) } }
+    fun restoreCheckpoint(h: String) { val id = convId ?: return; viewModelScope.launch(safeHandler) { runCatching { api.restoreCheckpoint(id, h) }.onSuccess { toast = "Файлы восстановлены" }.onFailure(::err) } }
     val api = Api(store)
     private val recorder = Recorder(app)
     private val player = Player()
@@ -118,8 +120,8 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     /** Для своего провайдера без выбранной модели — берём первую из списка. */
     fun ensureModel() { val p = providers.firstOrNull { it.id == provider } ?: return; if (!p.builtin && model.isBlank()) p.models.firstOrNull()?.let { selectModel(provider, it) } }
     fun updEffort(e: String) { effort = e; store.effort = e }
-    fun loadProviders() = viewModelScope.launch { runCatching { api.providers() }.onSuccess { providers.clear(); providers.addAll(it); ensureModel() } }
-    fun addProvider(name: String, url: String, key: String, effortParam: Boolean, models: String, done: (Boolean) -> Unit) = viewModelScope.launch {
+    fun loadProviders() = viewModelScope.launch(safeHandler) { runCatching { api.providers() }.onSuccess { providers.clear(); providers.addAll(it); ensureModel() } }
+    fun addProvider(name: String, url: String, key: String, effortParam: Boolean, models: String, done: (Boolean) -> Unit) = viewModelScope.launch(safeHandler) {
         runCatching { api.addProvider(name, url, key, effortParam, models) }.onSuccess { r ->
             loadProvidersNow()
             selectModel(r.id, r.models.firstOrNull().orEmpty())   // сразу выбираем первую модель — без ошибки «выберите модель»
@@ -128,9 +130,9 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         }.onFailure { err(it); done(false) }
     }
     val presets = mutableStateListOf<ProviderPreset>()
-    fun loadPresets() = viewModelScope.launch { if (presets.isEmpty()) runCatching { api.presets() }.onSuccess { presets.addAll(it) } }
+    fun loadPresets() = viewModelScope.launch(safeHandler) { if (presets.isEmpty()) runCatching { api.presets() }.onSuccess { presets.addAll(it) } }
     private suspend fun loadProvidersNow() { runCatching { api.providers() }.onSuccess { providers.clear(); providers.addAll(it) } }
-    fun deleteProvider(id: String) = viewModelScope.launch { runCatching { api.deleteProvider(id) }; if (provider == id) selectModel("river", "fast"); loadProvidersNow() }
+    fun deleteProvider(id: String) = viewModelScope.launch(safeHandler) { runCatching { api.deleteProvider(id) }; if (provider == id) selectModel("river", "fast"); loadProvidersNow() }
     /** Короткое имя текущей модели для чипа */
     /** Читаемое имя модели: GPT-6 Luna, Claude Haiku 5.5, остальное — из id. */
     fun prettyModel(id: String): String = when (id.substringAfterLast('/')) {
@@ -188,7 +190,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     var groqKeyState by mutableStateOf(store.groqKey)
     fun saveGroqKey(k: String) { store.groqKey = k; groqKeyState = store.groqKey; groq.restart() }
     var pplxKeyState by mutableStateOf(store.pplxKey)
-    fun savePplxKey(k: String) { store.pplxKey = k; pplxKeyState = store.pplxKey; groq.restart(); viewModelScope.launch { delay(1800); loadProviders() } }
+    fun savePplxKey(k: String) { store.pplxKey = k; pplxKeyState = store.pplxKey; groq.restart(); viewModelScope.launch(safeHandler) { delay(1800); loadProviders() } }
     var searchProvider by mutableStateOf(store.searchProvider)
     fun updSearchProvider(v: String) { searchProvider = v; store.searchProvider = v }
     // ---- версия сервера, диагностика ----
@@ -196,21 +198,21 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     val serverOld get() = health?.let { "stt-stream" !in it.features } == true
     private var oldWarned = false
     val serverNoPplx get() = health?.let { "pplx" !in it.features } == true
-    init { viewModelScope.launch { androidx.compose.runtime.snapshotFlow { groq.connected }.collect { if (it) { delay(400); loadProviders() } } } }   // как только телефон подключился к серверу — обновляем список провайдеров
+    init { viewModelScope.launch(safeHandler) { androidx.compose.runtime.snapshotFlow { groq.connected }.collect { if (it) { delay(400); loadProviders() } } } }   // как только телефон подключился к серверу — обновляем список провайдеров
     var diag by mutableStateOf<Diag?>(null)
     var diagBusy by mutableStateOf(false)
-    fun runDiag() { if (diagBusy) return; diagBusy = true; diag = null; viewModelScope.launch { runCatching { api.diag() }.onSuccess { diag = it }.onFailure { toast = "Диагностика: ${it.message}" }; diagBusy = false } }
+    fun runDiag() { if (diagBusy) return; diagBusy = true; diag = null; viewModelScope.launch(safeHandler) { runCatching { api.diag() }.onSuccess { diag = it }.onFailure { toast = "Диагностика: ${it.message}" }; diagBusy = false } }
     // ---- плавное появление текста: сервер присылает кусками, на экране текст «течёт» ровно ----
     var shown by mutableStateOf("")
     init { groq.start() }
-    init { viewModelScope.launch { while (true) {
+    init { viewModelScope.launch(safeHandler) { while (true) {
         val p = partial
         if (p.isEmpty()) { if (shown.isNotEmpty()) shown = ""; delay(33); continue }
         if (!p.startsWith(shown)) shown = p
         else if (shown.length < p.length) { val backlog = p.length - shown.length; shown = p.substring(0, shown.length + (backlog / 5).coerceIn(2, 90).coerceAtMost(backlog)) }
         delay(30)
     } } }
-    init { if (provider == "river" && (model.isBlank() || model in listOf("auto", "fast", "smart", "solve", "code"))) { model = DEFAULT_MODEL; store.model = DEFAULT_MODEL }; viewModelScope.launch { boot() } }
+    init { if (provider == "river" && (model.isBlank() || model in listOf("auto", "fast", "smart", "solve", "code"))) { model = DEFAULT_MODEL; store.model = DEFAULT_MODEL }; viewModelScope.launch(safeHandler) { boot() } }
 
     var inForeground = true
 
@@ -259,11 +261,11 @@ class AppVM(app: Application) : AndroidViewModel(app) {
 
     // инструкции пользователя
     var instructions by mutableStateOf("")
-    fun loadInstructions() = viewModelScope.launch { runCatching { api.instructions() }.onSuccess { instructions = it } }
-    fun saveInstructions(t: String) = viewModelScope.launch { runCatching { api.setInstructions(t) }.onSuccess { instructions = t; toast = "Инструкции сохранены" }.onFailure(::err) }
+    fun loadInstructions() = viewModelScope.launch(safeHandler) { runCatching { api.instructions() }.onSuccess { instructions = it } }
+    fun saveInstructions(t: String) = viewModelScope.launch(safeHandler) { runCatching { api.setInstructions(t) }.onSuccess { instructions = t; toast = "Инструкции сохранены" }.onFailure(::err) }
 
     // запуск кода из блока в чате
-    fun runSnippet(lang: String, code: String, done: (String) -> Unit) = viewModelScope.launch {
+    fun runSnippet(lang: String, code: String, done: (String) -> Unit) = viewModelScope.launch(safeHandler) {
         runCatching { api.runSnippet(lang, code) }.onSuccess { done(it.output.ifBlank { "(нет вывода)" } + if (it.exit != 0) "\n[exit ${it.exit}]" else "") }.onFailure { done("Ошибка: ${it.message}") }
     }
 
@@ -288,7 +290,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     /** Возврат в приложение: быстро подтянуть прогресс чата и список чатов. */
     fun onAppResume() {
         if (user == null || booting) return
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             launch { refreshConvs() }
             val id = convId ?: return@launch
             val r = syncChat(id) ?: return@launch
@@ -326,17 +328,17 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     private fun err(e: Throwable) { toast = e.message ?: "Ошибка" }
 
     // ---------- вход ----------
-    fun sendCode(email: String, captcha: String?) = viewModelScope.launch {
+    fun sendCode(email: String, captcha: String?) = viewModelScope.launch(safeHandler) {
         authBusy = true; authError = null
         runCatching { api.sendCode(email.trim(), captcha) }.onSuccess { codeSent = true }.onFailure { authError = it.message }
         authBusy = false
     }
-    fun verify(email: String, code: String) = viewModelScope.launch {
+    fun verify(email: String, code: String) = viewModelScope.launch(safeHandler) {
         authBusy = true; authError = null
         runCatching { api.verify(email.trim(), code.trim()) }.onSuccess { loggedIn(it) }.onFailure { authError = it.message }
         authBusy = false
     }
-    fun google(idToken: String) = viewModelScope.launch {
+    fun google(idToken: String) = viewModelScope.launch(safeHandler) {
         authBusy = true; authError = null
         runCatching { api.google(idToken) }.onSuccess { loggedIn(it) }.onFailure { authError = it.message }
         authBusy = false
@@ -347,8 +349,8 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         stopVoice(); streamJob?.cancel()
         store.token = null; user = null; convs.clear(); messages.clear(); convId = null; codeSent = false; screen = Screen.Chat
     }
-    fun refreshMe() = viewModelScope.launch { runCatching { user = api.me() } }
-    fun setServer(url: String) { store.server = url; viewModelScope.launch { runCatching { authConfig = api.config() } } }
+    fun refreshMe() = viewModelScope.launch(safeHandler) { runCatching { user = api.me() } }
+    fun setServer(url: String) { store.server = url; viewModelScope.launch(safeHandler) { runCatching { authConfig = api.config() } } }
 
     // ---------- чаты ----------
     suspend fun refreshConvs() {
@@ -367,7 +369,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         val id = convId ?: return; if (loadingOlder || !hasMoreOld) return
         val first = messages.firstOrNull { it.id > 0 }?.id ?: return
         loadingOlder = true
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             runCatching { api.messages(id, before = first) }.onSuccess { r ->
                 if (convId == id) { val have = messages.map { it.id }.toHashSet(); messages.addAll(0, r.messages.filter { it.id !in have }); hasMoreOld = r.hasMore }
             }.onFailure { err(it) }
@@ -375,7 +377,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun openChat(id: Int) = viewModelScope.launch {
+    fun openChat(id: Int) = viewModelScope.launch(safeHandler) {
         streamJob?.cancel()
         convs.firstOrNull { it.id == id }?.let { mode = it.mode; persona = it.persona; currentProject = it.projectId }
         freshIds.clear(); noAnimIds.clear(); statusText = ""
@@ -389,13 +391,13 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         loadingChat = false
     }
 
-    fun deleteChat(id: Int) = viewModelScope.launch {
+    fun deleteChat(id: Int) = viewModelScope.launch(safeHandler) {
         runCatching { api.deleteConversation(id) }.onFailure(::err)
         if (convId == id) newChat()
         refreshConvs()
     }
 
-    fun rename(id: Int, title: String) = viewModelScope.launch { runCatching { api.renameConversation(id, title) }; refreshConvs() }
+    fun rename(id: Int, title: String) = viewModelScope.launch(safeHandler) { runCatching { api.renameConversation(id, title) }; refreshConvs() }
 
     /**
      * Следит за работой агента: при обрыве соединения переподключается и дочитывает пропущенное.
@@ -404,7 +406,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
      */
     private fun attachStream(id: Int, wait: Boolean = false) {
         streamJob?.cancel()
-        streamJob = viewModelScope.launch {
+        streamJob = viewModelScope.launch(safeHandler) {
             running = true; streamConv = id
             val doneAtStart = onTurnDone              // колбэк именно ЭТОГО хода (поток следующего хода не должен закрывать чужую очередь озвучки)
             RunService.start(getApplication())
@@ -428,7 +430,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
                             first = false
                             CompletableDeferred<Unit>().also { events.trySend(StreamEvent.Flush(it)); it.await() }
                             val r = syncChat(id)
-                            if (r == null) { fails++; if (fails > 40) break } else {
+                            if (r == null) { fails++; if (fails > 40) { running = false; partial = ""; statusText = ""; toast = "Нет связи. Задача продолжает работать на сервере — откройте чат позже"; break } } else {   // раньше здесь цикл молча выходил, а индикатор «работает» оставался навсегда
                                 fails = 0
                                 if (!r.running) {
                                     // поток оборвался до «done», а ответ уже готов: дочитываем озвучку и закрываем очередь — иначе звонок навсегда «говорит»
@@ -481,7 +483,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             is StreamEvent.Snapshot -> partial = ev.partial
             is StreamEvent.Status -> statusText = ev.text
             is StreamEvent.Checkpoint -> cpCount++
-            is StreamEvent.Phone -> viewModelScope.launch {
+            is StreamEvent.Phone -> viewModelScope.launch(safeHandler) {
                 val action = (ev.args["action"] as? kotlinx.serialization.json.JsonPrimitive)?.content
                 val res = if (action == "screen") runCatching { grabScreen() }.getOrElse { "Не удалось сделать снимок экрана: ${it.message}" } else withContext(Dispatchers.Default) { PhoneControl.run(getApplication(), ev.args) }
                 runCatching { api.phoneResult(ev.id, res) }
@@ -502,7 +504,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             is StreamEvent.Flush -> {}
             StreamEvent.Done -> {
                 statusText = ""; running = false; partial = ""; onTurnDone?.invoke(); Haptics.success()
-                convId?.let { id -> if (mode == "chat" && voiceState == VoiceState.Idle) viewModelScope.launch { delay(9000); if (convId == id && !running) syncChat(id) } }   // фоновая проверка ответа могла дописать поправку
+                convId?.let { id -> if (mode == "chat" && voiceState == VoiceState.Idle) viewModelScope.launch(safeHandler) { delay(9000); if (convId == id && !running) syncChat(id) } }   // фоновая проверка ответа могла дописать поправку
                 if (autoSpeak && voiceState == VoiceState.Idle) messages.lastOrNull { it.role == "assistant" && it.content.isNotBlank() && it.toolCalls == null }?.let { toggleSpeak(it) }
             }
         }
@@ -558,7 +560,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         val hist = messages.filter { it.content.isNotBlank() && (it.role == "user" || it.role == "assistant") && it.toolCalls == null }.takeLast(16).map { it.role to it.content }
         val temp = Msg(id = -System.nanoTime().coerceAtLeast(1), role = "user", content = t, createdAt = System.currentTimeMillis())
         freshIds.add(temp.id); messages.add(temp); running = true; partial = ""; statusText = ""
-        offlineJob = viewModelScope.launch {
+        offlineJob = viewModelScope.launch(safeHandler) {
             val sb = StringBuilder()
             val ans = try { Offline.reply(app, t, hist, { statusText = it }) { d -> sb.append(d); partial = sb.toString() } } catch (e: CancellationException) { throw e } catch (e: Throwable) { "Ошибка: ${e.message}" }
             val m = Msg(id = -System.nanoTime().coerceAtLeast(1), role = "assistant", content = ans, createdAt = System.currentTimeMillis())
@@ -576,7 +578,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         // мгновенно показываем сообщение пользователя (без ожидания сервера) — экран не «моргает» пустотой
         val temp = Msg(id = -System.nanoTime().coerceAtLeast(1), role = "user", content = t, attachments = attachments.toList().ifEmpty { null }, createdAt = System.currentTimeMillis())
         freshIds.add(temp.id); messages.add(temp); running = true; partial = ""; statusText = ""
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             try {
                 val newConv = convId == null
                 val id = convId ?: api.newConversation(mode).also { convId = it.id; store.lastConv = it.id; refreshConvs(); newChatProject?.let { pid -> runCatching { api.setProject(it.id, pid); currentProject = pid } } }.id
@@ -586,46 +588,48 @@ class AppVM(app: Application) : AndroidViewModel(app) {
                 if (!voice && (store.groqKey.isNotBlank() || store.pplxKey.isNotBlank())) groq.awaitUp(1200)   // Groq/Perplexity идут через телефон — соединение должно быть поднято
                 attachStream(id, wait = true)                       // поток открываем сразу, параллельно с отправкой: экономим один круг до сервера
                 api.send(id, t, files, voice, provider, model, effort, askRisky)
-            } catch (e: Throwable) { streamJob?.cancel(); messages.remove(temp); running = false; err(e); onTurnDone?.invoke() }
+            } catch (e: Throwable) { streamJob?.cancel(); messages.remove(temp); running = false; unsent = t; err(e); onTurnDone?.invoke() }   // текст возвращается в поле ввода: раньше при обрыве сети сообщение пропадало
         }
     }
+    /** Текст, который не удалось отправить (нет связи): поле ввода подхватывает его обратно. */
+    var unsent by mutableStateOf("")
 
     // ---------- роли (персоны) ----------
     var persona by mutableStateOf("")
     fun choosePersona(p: String) {
         persona = p
         val id = convId ?: return
-        viewModelScope.launch { runCatching { api.setPersona(id, p) }; refreshConvs() }
+        viewModelScope.launch(safeHandler) { runCatching { api.setPersona(id, p) }; refreshConvs() }
     }
 
-    fun stopRun() { if (offlineMode) { Offline.stopRequested = true; Offline.stop(); return }; val id = convId ?: return; viewModelScope.launch { runCatching { api.stop(id) } } }
+    fun stopRun() { if (offlineMode) { Offline.stopRequested = true; Offline.stop(); return }; val id = convId ?: return; viewModelScope.launch(safeHandler) { runCatching { api.stop(id) } } }
 
     // ---------- повтор / правка / закрепление / поиск / экспорт ----------
     fun regenerate() {
         val id = convId ?: return; if (running) return
         val last = messages.lastOrNull { it.role == "user" } ?: return
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             messages.removeAll { it.id >= last.id }; running = true; partial = ""
             runCatching { api.regenerate(id, provider, model, effort, askRisky); attachStream(id) }.onFailure { running = false; err(it); syncChat(id) }
         }
     }
     fun editMessage(m: Msg, text: String) {
         val id = convId ?: return; if (running || text.isBlank()) return
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             messages.removeAll { it.id >= m.id }; running = true; partial = ""
             runCatching { api.editMessage(id, m.id, text.trim(), provider, model, effort, askRisky); attachStream(id) }.onFailure { running = false; err(it); syncChat(id) }
         }
     }
-    fun pin(c: Conv) = viewModelScope.launch { runCatching { api.pinConversation(c.id, !c.pinned) }; refreshConvs() }
+    fun pin(c: Conv) = viewModelScope.launch(safeHandler) { runCatching { api.pinConversation(c.id, !c.pinned) }; refreshConvs() }
     val chatHits = mutableStateListOf<ChatHit>()
     var chatSearching by mutableStateOf(false)
     private var searchJob: Job? = null
     fun searchChats(q: String) {
         searchJob?.cancel()
         if (q.trim().length < 2) { chatHits.clear(); chatSearching = false; return }
-        searchJob = viewModelScope.launch { delay(300); chatSearching = true; runCatching { api.searchChats(q.trim()) }.onSuccess { chatHits.clear(); chatHits.addAll(it) }; chatSearching = false }
+        searchJob = viewModelScope.launch(safeHandler) { delay(300); chatSearching = true; runCatching { api.searchChats(q.trim()) }.onSuccess { chatHits.clear(); chatHits.addAll(it) }; chatSearching = false }
     }
-    fun exportChat(id: Int) = viewModelScope.launch {
+    fun exportChat(id: Int) = viewModelScope.launch(safeHandler) {
         runCatching {
             val e = api.exportChat(id)
             val ctx = getApplication<Application>()
@@ -640,7 +644,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     // ---------- монитор сервера ----------
     var sys by mutableStateOf<SysInfo?>(null)
     val cpuHistory = mutableStateListOf<Int>()
-    fun loadSystem() = viewModelScope.launch {
+    fun loadSystem() = viewModelScope.launch(safeHandler) {
         runCatching { api.system() }.onSuccess { s ->
             sys = s
             val c = s.cpu ?: ((s.load.firstOrNull() ?: 0.0) / s.cores * 100).toInt().coerceIn(0, 100)
@@ -652,11 +656,11 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     val gitRepos = mutableStateListOf<GitRepo>()
     var gitInfo by mutableStateOf<GitInfo?>(null)
     var gitBusy by mutableStateOf(false)
-    fun loadGitRepos() = viewModelScope.launch { runCatching { api.gitRepos() }.onSuccess { gitRepos.clear(); gitRepos.addAll(it) }.onFailure(::err) }
-    fun openGit(path: String) = viewModelScope.launch { gitCurrent = path; gitBusy = true; runCatching { api.git(path) }.onSuccess { gitInfo = it }.onFailure(::err); gitBusy = false }
+    fun loadGitRepos() = viewModelScope.launch(safeHandler) { runCatching { api.gitRepos() }.onSuccess { gitRepos.clear(); gitRepos.addAll(it) }.onFailure(::err) }
+    fun openGit(path: String) = viewModelScope.launch(safeHandler) { gitCurrent = path; gitBusy = true; runCatching { api.git(path) }.onSuccess { gitInfo = it }.onFailure(::err); gitBusy = false }
     fun gitDo(action: String, message: String = "") {
         val p = gitCurrent
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             gitBusy = true
             runCatching { api.gitAction(action, p, message) }.onSuccess { toast = (if (it.ok) "✓ " else "✗ ") + it.output.lineSequence().firstOrNull { l -> l.isNotBlank() }.orEmpty().take(120); if (it.ok) Haptics.success() }.onFailure(::err)
             gitBusy = false; openGit(p)
@@ -666,17 +670,17 @@ class AppVM(app: Application) : AndroidViewModel(app) {
 
     // ---------- сайты и расход ----------
     val sites = mutableStateListOf<Site>()
-    fun loadSites() = viewModelScope.launch { runCatching { api.sites() }.onSuccess { sites.clear(); sites.addAll(it) }.onFailure(::err) }
-    fun deleteSite(s: Site) = viewModelScope.launch { runCatching { api.deleteSite(s.slug) }.onFailure(::err); sites.remove(s) }
+    fun loadSites() = viewModelScope.launch(safeHandler) { runCatching { api.sites() }.onSuccess { sites.clear(); sites.addAll(it) }.onFailure(::err) }
+    fun deleteSite(s: Site) = viewModelScope.launch(safeHandler) { runCatching { api.deleteSite(s.slug) }.onFailure(::err); sites.remove(s) }
     var usage by mutableStateOf<Usage?>(null)
-    fun loadUsage() = viewModelScope.launch { runCatching { api.usage() }.onSuccess { usage = it } }
+    fun loadUsage() = viewModelScope.launch(safeHandler) { runCatching { api.usage() }.onSuccess { usage = it } }
     var preview by mutableStateOf<Pair<String, String>?>(null)   // (url, title) для полноэкранного превью
 
     // ---------- файлы ----------
     fun attach(uris: List<Uri>) {
         val cr = getApplication<Application>().contentResolver
         uris.forEach { uri ->
-            viewModelScope.launch {
+            viewModelScope.launch(safeHandler) {
                 uploading++
                 try {
                     var name = "file"; var size = -1L
@@ -750,7 +754,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         true
     }.getOrDefault(false)
 
-    fun openFile(a: Attach) = viewModelScope.launch {
+    fun openFile(a: Attach) = viewModelScope.launch(safeHandler) {
         if (a.size > 20_000_000 && bigDownload(a)) return@launch
         toast = "Скачиваю ${a.name}…"
         runCatching {
@@ -786,14 +790,14 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         }
         if (!recorder.start()) { toast = "Не удалось включить микрофон"; return false }
         dictating = true
-        dictJob = viewModelScope.launch { while (isActive) { dictLevel = recorder.level(); delay(60) } }
+        dictJob = viewModelScope.launch(safeHandler) { while (isActive) { dictLevel = recorder.level(); delay(60) } }
         return true
     }
     fun finishDictation(onText: (String) -> Unit) {
         val rt = dictRt
         if (rt != null) {
             dictRt = null; dictating = false; dictLevel = 0f; dictBusy = true
-            viewModelScope.launch {
+            viewModelScope.launch(safeHandler) {
                 val live = runCatching { rt.finish() }.getOrDefault("")
                 val t = if (live.isBlank()) live else refined(rt, live)
                 val e = rt.error; rt.cancel(); dictPartial = ""; dictBusy = false
@@ -803,7 +807,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         }
         dictJob?.cancel(); dictating = false; dictLevel = 0f
         val f = recorder.stop() ?: return
-        viewModelScope.launch {
+        viewModelScope.launch(safeHandler) {
             dictBusy = true
             runCatching { api.stt(f, if (sttLang == "auto") "ru" else sttLang) }.onSuccess { if (it.isNotBlank()) onText(it) }.onFailure(::err)
             f.delete(); dictBusy = false
@@ -816,20 +820,20 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     var voiceName by mutableStateOf("Спокойный женский голос")
     val voices = mutableStateListOf<VoiceInfo>()
     var voicesLoading by mutableStateOf(false)
-    fun loadCurrentVoice() = viewModelScope.launch { runCatching { api.currentVoice() }.onSuccess { voiceId = it.id; voiceName = it.name } }
-    fun searchVoices(q: String, lang: String) = viewModelScope.launch {
+    fun loadCurrentVoice() = viewModelScope.launch(safeHandler) { runCatching { api.currentVoice() }.onSuccess { voiceId = it.id; voiceName = it.name } }
+    fun searchVoices(q: String, lang: String) = viewModelScope.launch(safeHandler) {
         voicesLoading = true
         runCatching { api.voices(q, lang, 1) }.onSuccess { voices.clear(); voices.addAll(it) }.onFailure(::err)
         voicesLoading = false
     }
-    fun chooseVoice(v: VoiceInfo) = viewModelScope.launch {
+    fun chooseVoice(v: VoiceInfo) = viewModelScope.launch(safeHandler) {
         runCatching { api.setVoice(v.id, v.title) }.onSuccess { voiceId = v.id; voiceName = v.title; toast = "Голос: ${v.title}" }.onFailure(::err)
     }
     private var previewJob: Job? = null
     fun previewVoice(v: VoiceInfo) {
         previewJob?.cancel(); player.stop()
         val url = v.sample ?: return
-        previewJob = viewModelScope.launch {
+        previewJob = viewModelScope.launch(safeHandler) {
             runCatching {
                 val f = withContext(Dispatchers.IO) { File(getApplication<Application>().cacheDir, "pv_${System.nanoTime()}.mp3").also { out -> java.net.URL(url).openStream().use { i -> out.outputStream().use { o -> i.copyTo(o) } } } }
                 player.play(f); f.delete()
@@ -926,7 +930,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         if (speakingId == m.id) { stopSpeaking(); return }
         stopSpeaking(); stopPreview()
         speakingId = m.id
-        speakJob = viewModelScope.launch {
+        speakJob = viewModelScope.launch(safeHandler) {
             try {
                 val q = Channel<String>(Channel.UNLIMITED)
                 Chunker(q).apply { push(m.content.replace(Regex("```[\\s\\S]*?```"), " ") + "\n"); flush() }
@@ -953,7 +957,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         VoiceService.start(getApplication()) { stopVoice() }
         ClapState.paused = true
         stopSpeaking()
-        voiceJob = viewModelScope.launch {
+        voiceJob = viewModelScope.launch(safeHandler) {
             try { if (offlineMode) offlineVoiceLoop() else if (agentVoiceOk) agentVoiceLoop() else voiceLoop() } catch (e: CancellationException) { throw e } catch (e: Throwable) { err(e) }
             finally { recorder.cancel(); player.stop(); voiceState = VoiceState.Idle; voiceLevel = 0f }
         }
@@ -997,7 +1001,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             onUser = { voiceCaption = it; voiceReply = "" },
             onAgent = { voiceReply = it },
             onLevel = { if (voiceState == VoiceState.Listening) voiceLevel = it },
-            onPhone = { id, args -> viewModelScope.launch {
+            onPhone = { id, args -> viewModelScope.launch(safeHandler) {
                 val a = kotlinx.serialization.json.Json.parseToJsonElement(args.toString()) as kotlinx.serialization.json.JsonObject
                 val act = (a["action"] as? kotlinx.serialization.json.JsonPrimitive)?.content
                 val res = when (act) {
@@ -1145,15 +1149,15 @@ class AppVM(app: Application) : AndroidViewModel(app) {
             run {
                 // пока агент молча работает (открывает приложения, ищет) — продолжаем слушать: можно перебить или уточнить голосом
                 // (задания — отдельные, не дочерние: зависший микрофон/плеер не должен держать цикл звонка)
-                val barge = viewModelScope.launch { bargeListen() }
+                val barge = viewModelScope.launch(safeHandler) { bargeListen() }
                 val tSend = System.currentTimeMillis()
                 // страховка: как только агент закончил (running=false) — дочитываем остаток и закрываем очередь озвучки
-                val watch = viewModelScope.launch { var seen = false; while (isActive) { delay(200); if (running) seen = true else if (seen || System.currentTimeMillis() - tSend > 10_000) { delay(600); chunker.flush(); break } } }
-                val pq = viewModelScope.launch {
+                val watch = viewModelScope.launch(safeHandler) { var seen = false; while (isActive) { delay(200); if (running) seen = true else if (seen || System.currentTimeMillis() - tSend > 10_000) { delay(600); chunker.flush(); break } } }
+                val pq = viewModelScope.launch(safeHandler) {
                     playQueue(q, { interrupted }) { voiceState = VoiceState.Speaking; if (!statsSet) { statsSet = true; val tA = System.currentTimeMillis(); voiceStats = "первое слово ${if (tText > 0) (tText - tHeard) / 100 / 10.0 else 0.0} с · до звука ${(tA - tHeard) / 100 / 10.0} с" } }
                 }
                 // жёсткая страховка: агент закончил, звук не играет, а озвучка всё ещё «идёт» — принудительно завершаем, чтобы звонок вернулся к прослушиванию
-                val killer = viewModelScope.launch {
+                val killer = viewModelScope.launch(safeHandler) {
                     var idle = 0L
                     while (isActive) {
                         delay(300)
@@ -1199,20 +1203,20 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     // ---- подключения (MCP), заметки, задачи, секреты, сравнение, поделиться ----
     val mcpPresets = mutableStateListOf<McpPreset>(); val mcpServers = mutableStateListOf<McpServer>()
     var mcpBusy by mutableStateOf(false)
-    fun loadMcp() = viewModelScope.launch { runCatching { api.mcp() }.onSuccess { mcpPresets.clear(); mcpPresets.addAll(it.presets); mcpServers.clear(); mcpServers.addAll(it.servers) }.onFailure(::err) }
-    fun addMcp(name: String, url: String, token: String, header: String) = viewModelScope.launch {
+    fun loadMcp() = viewModelScope.launch(safeHandler) { runCatching { api.mcp() }.onSuccess { mcpPresets.clear(); mcpPresets.addAll(it.presets); mcpServers.clear(); mcpServers.addAll(it.servers) }.onFailure(::err) }
+    fun addMcp(name: String, url: String, token: String, header: String) = viewModelScope.launch(safeHandler) {
         mcpBusy = true
         runCatching { api.addMcp(name, url, token, header) }.onSuccess { toast = if (it.error != null) "Добавлено, но: ${it.error}" else "Подключено · инструментов: ${it.tools.size}" }.onFailure(::err)
         mcpBusy = false; loadMcp().join()
     }
-    fun toggleMcp(s: McpServer, on: Boolean) = viewModelScope.launch { runCatching { api.toggleMcp(s.id, on) }.onFailure(::err); loadMcp().join() }
-    fun deleteMcp(s: McpServer) = viewModelScope.launch { runCatching { api.deleteMcp(s.id) }.onFailure(::err); loadMcp().join() }
-    fun testMcp(s: McpServer) = viewModelScope.launch { mcpBusy = true; runCatching { api.testMcp(s.id) }.onSuccess { toast = if (it.error != null) "Ошибка: ${it.error}" else "Работает · инструментов: ${it.tools.size}" }.onFailure(::err); mcpBusy = false }
+    fun toggleMcp(s: McpServer, on: Boolean) = viewModelScope.launch(safeHandler) { runCatching { api.toggleMcp(s.id, on) }.onFailure(::err); loadMcp().join() }
+    fun deleteMcp(s: McpServer) = viewModelScope.launch(safeHandler) { runCatching { api.deleteMcp(s.id) }.onFailure(::err); loadMcp().join() }
+    fun testMcp(s: McpServer) = viewModelScope.launch(safeHandler) { mcpBusy = true; runCatching { api.testMcp(s.id) }.onSuccess { toast = if (it.error != null) "Ошибка: ${it.error}" else "Работает · инструментов: ${it.tools.size}" }.onFailure(::err); mcpBusy = false }
     var onboarding by mutableStateOf(!store.onboarded)
-    fun loadProfile(done: (Profile) -> Unit) = viewModelScope.launch { runCatching { api.profile() }.onSuccess(done) }
+    fun loadProfile(done: (Profile) -> Unit) = viewModelScope.launch(safeHandler) { runCatching { api.profile() }.onSuccess(done) }
     fun finishOnboarding(p: Profile?) {
         store.onboarded = true; onboarding = false
-        if (p != null) { store.profileName = p.name; viewModelScope.launch { runCatching { api.saveProfile(p) }.onFailure(::err).onSuccess { toast = "Спасибо! Профиль сохранён" } } }
+        if (p != null) { store.profileName = p.name; viewModelScope.launch(safeHandler) { runCatching { api.saveProfile(p) }.onFailure(::err).onSuccess { toast = "Спасибо! Профиль сохранён" } } }
     }
     var callScreen by mutableStateOf(store.callScreen); var callDelay by mutableStateOf(store.callDelay)
     fun updCallScreen(v: Boolean) { callScreen = v; store.callScreen = v; val c = getApplication<Application>(); if (v) CallScreenService.start(c) else CallScreenService.stop(c) }
@@ -1222,56 +1226,56 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     var agentTemplates by mutableStateOf(listOf<AgentTemplate>())
     var agentConns by mutableStateOf(listOf<ConnBrief>())
     val connectors = mutableStateListOf<Connector>()
-    fun loadAgents() = viewModelScope.launch { runCatching { api.agents() }.onSuccess { agents.clear(); agents.addAll(it.agents); agentTemplates = it.templates; agentConns = it.connectors }.onFailure(::err) }
-    fun saveAgent(id: Int?, name: String, emoji: String, instr: String, conns: List<String>, every: Int?, writeOk: Boolean, enabled: Boolean = true) = viewModelScope.launch {
+    fun loadAgents() = viewModelScope.launch(safeHandler) { runCatching { api.agents() }.onSuccess { agents.clear(); agents.addAll(it.agents); agentTemplates = it.templates; agentConns = it.connectors }.onFailure(::err) }
+    fun saveAgent(id: Int?, name: String, emoji: String, instr: String, conns: List<String>, every: Int?, writeOk: Boolean, enabled: Boolean = true) = viewModelScope.launch(safeHandler) {
         runCatching { api.saveAgent(id, name, emoji, instr, conns, every, writeOk, enabled) }.onFailure(::err); loadAgents().join()
     }
-    fun setAgentEnabled(a: AgentItem, on: Boolean) = viewModelScope.launch { runCatching { api.setAgentEnabled(a.id, on) }.onFailure(::err); loadAgents().join() }
-    fun deleteAgent(a: AgentItem) = viewModelScope.launch { runCatching { api.deleteAgent(a.id) }.onFailure(::err); loadAgents().join() }
-    fun runAgent(a: AgentItem) = viewModelScope.launch {
+    fun setAgentEnabled(a: AgentItem, on: Boolean) = viewModelScope.launch(safeHandler) { runCatching { api.setAgentEnabled(a.id, on) }.onFailure(::err); loadAgents().join() }
+    fun deleteAgent(a: AgentItem) = viewModelScope.launch(safeHandler) { runCatching { api.deleteAgent(a.id) }.onFailure(::err); loadAgents().join() }
+    fun runAgent(a: AgentItem) = viewModelScope.launch(safeHandler) {
         runCatching { api.runAgent(a.id) }.onSuccess { r -> toast = "Агент «${a.name}» запущен"; refreshConvs(); r.convId?.let { openChat(it) } }.onFailure(::err)
     }
-    fun chatWithAgent(a: AgentItem) = viewModelScope.launch {
+    fun chatWithAgent(a: AgentItem) = viewModelScope.launch(safeHandler) {
         runCatching { api.agentChat(a.id) }.onSuccess { c -> refreshConvs(); openChat(c.id) }.onFailure(::err)
     }
-    fun loadConnectors() = viewModelScope.launch { runCatching { api.integrations() }.onSuccess { connectors.clear(); connectors.addAll(it) }.onFailure(::err) }
-    fun saveConnector(c: Connector, fields: Map<String, String>, test: Boolean) = viewModelScope.launch {
+    fun loadConnectors() = viewModelScope.launch(safeHandler) { runCatching { api.integrations() }.onSuccess { connectors.clear(); connectors.addAll(it) }.onFailure(::err) }
+    fun saveConnector(c: Connector, fields: Map<String, String>, test: Boolean) = viewModelScope.launch(safeHandler) {
         runCatching { api.saveIntegration(c.id, fields) }.onFailure { err(it); return@launch }
         loadConnectors().join()
         if (test) runCatching { api.testIntegration(c.id) }.onSuccess { toast = it.result.take(200) }.onFailure(::err) else toast = "Сохранено"
     }
-    fun googleSignIn(onUrl: (String) -> Unit) = viewModelScope.launch { runCatching { api.googleStart() }.onSuccess { onUrl(it.url) }.onFailure(::err) }
-    fun removeConnector(c: Connector) = viewModelScope.launch { runCatching { api.removeIntegration(c.id) }.onFailure(::err); loadConnectors().join() }
+    fun googleSignIn(onUrl: (String) -> Unit) = viewModelScope.launch(safeHandler) { runCatching { api.googleStart() }.onSuccess { onUrl(it.url) }.onFailure(::err) }
+    fun removeConnector(c: Connector) = viewModelScope.launch(safeHandler) { runCatching { api.removeIntegration(c.id) }.onFailure(::err); loadConnectors().join() }
     val missions = mutableStateListOf<MissionItem>()
-    fun loadMissions() = viewModelScope.launch { runCatching { api.missions() }.onSuccess { missions.clear(); missions.addAll(it) }.onFailure(::err) }
-    fun setMission(m: MissionItem, status: String) = viewModelScope.launch { runCatching { api.setMission(m.id, status) }.onFailure(::err); loadMissions().join() }
-    fun deleteMission(m: MissionItem) = viewModelScope.launch { runCatching { api.deleteMission(m.id) }; missions.remove(m) }
+    fun loadMissions() = viewModelScope.launch(safeHandler) { runCatching { api.missions() }.onSuccess { missions.clear(); missions.addAll(it) }.onFailure(::err) }
+    fun setMission(m: MissionItem, status: String) = viewModelScope.launch(safeHandler) { runCatching { api.setMission(m.id, status) }.onFailure(::err); loadMissions().join() }
+    fun deleteMission(m: MissionItem) = viewModelScope.launch(safeHandler) { runCatching { api.deleteMission(m.id) }; missions.remove(m) }
     val mailAccounts = mutableStateListOf<MailAccount>(); var mailHint by mutableStateOf(""); var mailBusy by mutableStateOf(false)
-    fun loadMail() = viewModelScope.launch { runCatching { api.mailAccounts() }.onSuccess { mailAccounts.clear(); mailAccounts.addAll(it) } }
-    fun loadMailHint(email: String) = viewModelScope.launch { runCatching { api.mailHint(email) }.onSuccess { mailHint = it.hint } }
-    fun addMail(email: String, pass: String, imap: String, smtp: String, done: (Boolean) -> Unit) = viewModelScope.launch {
+    fun loadMail() = viewModelScope.launch(safeHandler) { runCatching { api.mailAccounts() }.onSuccess { mailAccounts.clear(); mailAccounts.addAll(it) } }
+    fun loadMailHint(email: String) = viewModelScope.launch(safeHandler) { runCatching { api.mailHint(email) }.onSuccess { mailHint = it.hint } }
+    fun addMail(email: String, pass: String, imap: String, smtp: String, done: (Boolean) -> Unit) = viewModelScope.launch(safeHandler) {
         mailBusy = true
         val ok = runCatching { api.addMail(email.trim(), pass.trim(), imap.trim(), smtp.trim()) }.onFailure(::err).isSuccess
         mailBusy = false; if (ok) { toast = "Почта подключена"; loadMail().join() }; done(ok)
     }
-    fun deleteMail(a: MailAccount) = viewModelScope.launch { runCatching { api.deleteMail(a.id) }; mailAccounts.remove(a) }
+    fun deleteMail(a: MailAccount) = viewModelScope.launch(safeHandler) { runCatching { api.deleteMail(a.id) }; mailAccounts.remove(a) }
     val activity = mutableStateListOf<ActivityItem>()
-    fun loadActivity() = viewModelScope.launch { runCatching { api.activity() }.onSuccess { activity.clear(); activity.addAll(it) }.onFailure(::err) }
+    fun loadActivity() = viewModelScope.launch(safeHandler) { runCatching { api.activity() }.onSuccess { activity.clear(); activity.addAll(it) }.onFailure(::err) }
     val notes = mutableStateListOf<NoteItem>(); var noteBusy by mutableStateOf(false)
-    fun loadNotes() = viewModelScope.launch { runCatching { api.notes() }.onSuccess { notes.clear(); notes.addAll(it) }.onFailure(::err) }
-    fun addNote(t: String) = viewModelScope.launch { runCatching { api.addNote(t) }.onFailure(::err); loadNotes().join() }
-    fun noteFromAudio(f: File) = viewModelScope.launch { noteBusy = true; runCatching { api.noteAudio(f) }.onSuccess { toast = "Заметка сохранена" }.onFailure(::err); noteBusy = false; runCatching { f.delete() }; loadNotes().join() }
-    fun deleteNote(n: NoteItem) = viewModelScope.launch { runCatching { api.deleteNote(n.id) }; notes.remove(n) }
+    fun loadNotes() = viewModelScope.launch(safeHandler) { runCatching { api.notes() }.onSuccess { notes.clear(); notes.addAll(it) }.onFailure(::err) }
+    fun addNote(t: String) = viewModelScope.launch(safeHandler) { runCatching { api.addNote(t) }.onFailure(::err); loadNotes().join() }
+    fun noteFromAudio(f: File) = viewModelScope.launch(safeHandler) { noteBusy = true; runCatching { api.noteAudio(f) }.onSuccess { toast = "Заметка сохранена" }.onFailure(::err); noteBusy = false; runCatching { f.delete() }; loadNotes().join() }
+    fun deleteNote(n: NoteItem) = viewModelScope.launch(safeHandler) { runCatching { api.deleteNote(n.id) }; notes.remove(n) }
     val todos = mutableStateListOf<TodoItem>()
-    fun loadTodos() = viewModelScope.launch { runCatching { api.todos() }.onSuccess { todos.clear(); todos.addAll(it) }.onFailure(::err) }
-    fun addTodo(t: String) = viewModelScope.launch { runCatching { api.addTodo(t) }.onFailure(::err); loadTodos().join() }
-    fun setTodo(t: TodoItem, done: Boolean) = viewModelScope.launch { runCatching { api.setTodo(t.id, done) }.onFailure(::err); loadTodos().join() }
-    fun deleteTodo(t: TodoItem) = viewModelScope.launch { runCatching { api.deleteTodo(t.id) }; todos.remove(t) }
+    fun loadTodos() = viewModelScope.launch(safeHandler) { runCatching { api.todos() }.onSuccess { todos.clear(); todos.addAll(it) }.onFailure(::err) }
+    fun addTodo(t: String) = viewModelScope.launch(safeHandler) { runCatching { api.addTodo(t) }.onFailure(::err); loadTodos().join() }
+    fun setTodo(t: TodoItem, done: Boolean) = viewModelScope.launch(safeHandler) { runCatching { api.setTodo(t.id, done) }.onFailure(::err); loadTodos().join() }
+    fun deleteTodo(t: TodoItem) = viewModelScope.launch(safeHandler) { runCatching { api.deleteTodo(t.id) }; todos.remove(t) }
     val secretNames = mutableStateListOf<String>()
-    fun loadSecrets() = viewModelScope.launch { runCatching { api.secrets() }.onSuccess { secretNames.clear(); secretNames.addAll(it) }.onFailure(::err) }
-    fun saveSecret(n: String, v: String) = viewModelScope.launch { runCatching { api.saveSecret(n, v) }.onFailure(::err); loadSecrets().join() }
-    fun deleteSecret(n: String) = viewModelScope.launch { runCatching { api.deleteSecret(n) }; secretNames.remove(n) }
-    fun shareChat(id: Int) = viewModelScope.launch {
+    fun loadSecrets() = viewModelScope.launch(safeHandler) { runCatching { api.secrets() }.onSuccess { secretNames.clear(); secretNames.addAll(it) }.onFailure(::err) }
+    fun saveSecret(n: String, v: String) = viewModelScope.launch(safeHandler) { runCatching { api.saveSecret(n, v) }.onFailure(::err); loadSecrets().join() }
+    fun deleteSecret(n: String) = viewModelScope.launch(safeHandler) { runCatching { api.deleteSecret(n) }; secretNames.remove(n) }
+    fun shareChat(id: Int) = viewModelScope.launch(safeHandler) {
         runCatching { api.shareChat(id) }.onSuccess { r ->
             val u = r.url ?: return@onSuccess; val ctx = getApplication<Application>()
             copyToClipboard(ctx, u); toast = "Ссылка скопирована"
@@ -1279,42 +1283,42 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         }.onFailure(::err)
     }
     var showCompare by mutableStateOf(false); var compareBusy by mutableStateOf(false); val compareOut = mutableStateListOf<CompareResult>()
-    fun compare(text: String, targets: List<Pair<String, String>>) = viewModelScope.launch {
+    fun compare(text: String, targets: List<Pair<String, String>>) = viewModelScope.launch(safeHandler) {
         compareBusy = true; compareOut.clear()
         runCatching { api.compare(text, targets) }.onSuccess { compareOut.addAll(it) }.onFailure(::err)
         compareBusy = false
     }
     var showResearch by mutableStateOf(false)
     fun deepResearch(topic: String) { newChat("chat"); effort = "high"; send("Проведи глубокое исследование: $topic\n\nИщи в нескольких источниках (web_search, затем web_fetch лучших страниц), сверяй факты между собой, отмечай противоречия и неопределённость. Итог: краткое резюме, ключевые находки списком, выводы и ссылки на источники.") }
-    fun exportBackup() = viewModelScope.launch {
+    fun exportBackup() = viewModelScope.launch(safeHandler) {
         runCatching {
             val ctx = getApplication<Application>(); val json = api.exportAll()
             val saved = withContext(Dispatchers.IO) { Dl.saveText(ctx, json, "openagent-backup.json", "application/json") }
             toast = if (saved != null) "Резервная копия сохранена в «Загрузки»: $saved" else "Не удалось сохранить в «Загрузки»"
         }.onFailure(::err)
     }
-    fun addDaily(name: String, prompt: String, time: String, mode: String) = viewModelScope.launch { runCatching { api.addDaily(name, prompt, time, mode) }.onFailure(::err); loadSchedules().join() }
-    fun addWatch(name: String, prompt: String, every: Int, url: String, text: String) = viewModelScope.launch { runCatching { api.addWatch(name, prompt, every, url, text) }.onFailure(::err); loadSchedules().join() }
+    fun addDaily(name: String, prompt: String, time: String, mode: String) = viewModelScope.launch(safeHandler) { runCatching { api.addDaily(name, prompt, time, mode) }.onFailure(::err); loadSchedules().join() }
+    fun addWatch(name: String, prompt: String, every: Int, url: String, text: String) = viewModelScope.launch(safeHandler) { runCatching { api.addWatch(name, prompt, every, url, text) }.onFailure(::err); loadSchedules().join() }
 
     val schedules = mutableStateListOf<Schedule>()
-    fun loadSchedules() = viewModelScope.launch { runCatching { api.schedules() }.onSuccess { schedules.clear(); schedules.addAll(it) }.onFailure(::err) }
-    fun addSchedule(name: String, prompt: String, every: Int, mode: String, webhook: Boolean = false) = viewModelScope.launch { runCatching { api.addSchedule(name, prompt, if (webhook) null else every, mode, webhook) }.onFailure(::err); loadSchedules().join() }
-    fun toggleSchedule(s: Schedule, on: Boolean) = viewModelScope.launch { runCatching { api.toggleSchedule(s.id, on) }; loadSchedules() }
-    fun runSchedule(s: Schedule) = viewModelScope.launch { runCatching { api.runSchedule(s.id) }.onSuccess { toast = "Запущено — смотрите в списке чатов"; refreshConvs() }.onFailure(::err); loadSchedules() }
-    fun deleteSchedule(s: Schedule) = viewModelScope.launch { runCatching { api.deleteSchedule(s.id) }; schedules.remove(s) }
+    fun loadSchedules() = viewModelScope.launch(safeHandler) { runCatching { api.schedules() }.onSuccess { schedules.clear(); schedules.addAll(it) }.onFailure(::err) }
+    fun addSchedule(name: String, prompt: String, every: Int, mode: String, webhook: Boolean = false) = viewModelScope.launch(safeHandler) { runCatching { api.addSchedule(name, prompt, if (webhook) null else every, mode, webhook) }.onFailure(::err); loadSchedules().join() }
+    fun toggleSchedule(s: Schedule, on: Boolean) = viewModelScope.launch(safeHandler) { runCatching { api.toggleSchedule(s.id, on) }; loadSchedules() }
+    fun runSchedule(s: Schedule) = viewModelScope.launch(safeHandler) { runCatching { api.runSchedule(s.id) }.onSuccess { toast = "Запущено — смотрите в списке чатов"; refreshConvs() }.onFailure(::err); loadSchedules() }
+    fun deleteSchedule(s: Schedule) = viewModelScope.launch(safeHandler) { runCatching { api.deleteSchedule(s.id) }; schedules.remove(s) }
 
     val skills = mutableStateListOf<Skill>()
-    fun loadSkills() = viewModelScope.launch { runCatching { api.skills() }.onSuccess { skills.clear(); skills.addAll(it) }.onFailure(::err) }
-    fun saveSkill(n: String, d: String, c: String) = viewModelScope.launch { runCatching { api.saveSkill(n, d, c) }.onFailure(::err); loadSkills().join() }
+    fun loadSkills() = viewModelScope.launch(safeHandler) { runCatching { api.skills() }.onSuccess { skills.clear(); skills.addAll(it) }.onFailure(::err) }
+    fun saveSkill(n: String, d: String, c: String) = viewModelScope.launch(safeHandler) { runCatching { api.saveSkill(n, d, c) }.onFailure(::err); loadSkills().join() }
     val repoHits = mutableStateListOf<RepoHit>()
     var repoSearching by mutableStateOf(false)
     var installing by mutableStateOf<String?>(null)
-    fun searchRepos(q: String) = viewModelScope.launch {
+    fun searchRepos(q: String) = viewModelScope.launch(safeHandler) {
         repoSearching = true
         runCatching { api.searchSkills(q) }.onSuccess { repoHits.clear(); repoHits.addAll(it) }.onFailure(::err)
         repoSearching = false
     }
-    fun installRepo(repo: String) = viewModelScope.launch {
+    fun installRepo(repo: String) = viewModelScope.launch(safeHandler) {
         installing = repo
         runCatching { api.installSkill(repo) }.onSuccess {
             toast = if (it.installed.isEmpty()) "В ${it.repo} навыков не найдено" else "Установлено из ${it.repo}: ${it.installed.size} шт."
@@ -1322,20 +1326,20 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         }.onFailure(::err)
         installing = null
     }
-    fun deleteSkill(s: Skill) = viewModelScope.launch { runCatching { api.deleteSkill(s.id) }; skills.remove(s) }
+    fun deleteSkill(s: Skill) = viewModelScope.launch(safeHandler) { runCatching { api.deleteSkill(s.id) }; skills.remove(s) }
 
     var fsDir by mutableStateOf<FsList?>(null)
     var fsRoot by mutableStateOf("")
     var fsLoading by mutableStateOf(false)
-    fun fsOpen(path: String) = viewModelScope.launch {
+    fun fsOpen(path: String) = viewModelScope.launch(safeHandler) {
         fsLoading = true
         runCatching { api.fsList(path) }.onSuccess { fsDir = it; if (fsRoot.isEmpty()) fsRoot = it.path }.onFailure(::err)
         fsLoading = false
     }
     suspend fun fsReadFile(path: String): String? = runCatching { api.fsRead(path) }.onFailure(::err).getOrNull()
-    fun fsSave(path: String, text: String) = viewModelScope.launch { runCatching { api.fsWrite(path, text) }.onSuccess { toast = "Сохранено" }.onFailure(::err) }
-    fun fsRemove(path: String) = viewModelScope.launch { runCatching { api.fsDelete(path) }.onFailure(::err); fsDir?.let { fsOpen(it.path) } }
-    fun fsShare(path: String, name: String) = viewModelScope.launch {
+    fun fsSave(path: String, text: String) = viewModelScope.launch(safeHandler) { runCatching { api.fsWrite(path, text) }.onSuccess { toast = "Сохранено" }.onFailure(::err) }
+    fun fsRemove(path: String) = viewModelScope.launch(safeHandler) { runCatching { api.fsDelete(path) }.onFailure(::err); fsDir?.let { fsOpen(it.path) } }
+    fun fsShare(path: String, name: String) = viewModelScope.launch(safeHandler) {
         runCatching {
             val ctx = getApplication<Application>()
             val f = api.fsDownload(path, name, File(ctx.cacheDir, "dl"))
@@ -1358,7 +1362,7 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     fun termRun(cmd: String) {
         if (cmd.isBlank() || termBusy) return
         term.add(TermLine("$cmd", 1)); termBusy = true
-        termJob = viewModelScope.launch {
+        termJob = viewModelScope.launch(safeHandler) {
             val raw = StringBuilder()
             val idx = term.size; term.add(TermLine("", 0))
             try {
@@ -1378,11 +1382,11 @@ class AppVM(app: Application) : AndroidViewModel(app) {
     // ---------- GitHub / память ----------
     var device by mutableStateOf<DeviceCode?>(null); internal set
     private var ghJob: Job? = null
-    fun githubLink() = viewModelScope.launch {
+    fun githubLink() = viewModelScope.launch(safeHandler) {
         runCatching { api.ghStart() }.onSuccess { d ->
             device = d
             ghJob?.cancel()
-            ghJob = viewModelScope.launch {
+            ghJob = viewModelScope.launch(safeHandler) {
                 while (isActive) {
                     delay((d.interval.coerceAtLeast(5) * 1000).toLong())
                     val r = runCatching { api.ghPoll(d.deviceCode) }.getOrNull() ?: continue
@@ -1393,14 +1397,14 @@ class AppVM(app: Application) : AndroidViewModel(app) {
         }.onFailure(::err)
     }
     fun githubCancel() { ghJob?.cancel(); device = null }
-    fun githubToken(t: String) = viewModelScope.launch { runCatching { api.ghToken(t.trim()) }.onSuccess { toast = "GitHub привязан: $it"; refreshMe() }.onFailure(::err) }
-    fun githubUnlink() = viewModelScope.launch { runCatching { api.ghUnlink() }; refreshMe() }
+    fun githubToken(t: String) = viewModelScope.launch(safeHandler) { runCatching { api.ghToken(t.trim()) }.onSuccess { toast = "GitHub привязан: $it"; refreshMe() }.onFailure(::err) }
+    fun githubUnlink() = viewModelScope.launch(safeHandler) { runCatching { api.ghUnlink() }; refreshMe() }
 
     val memories = mutableStateListOf<Mem>()
-    fun loadMemories() = viewModelScope.launch { runCatching { api.memories() }.onSuccess { memories.clear(); memories.addAll(it) }.onFailure(::err) }
-    fun deleteMemory(m: Mem) = viewModelScope.launch { runCatching { api.deleteMemory(m.id) }; memories.remove(m) }
-    fun clearMemories() = viewModelScope.launch { runCatching { api.clearMemories() }.onFailure(::err); memories.clear() }
-    fun addMemory(t: String) = viewModelScope.launch { runCatching { api.addMemory(t) }.onFailure(::err); loadMemories() }
+    fun loadMemories() = viewModelScope.launch(safeHandler) { runCatching { api.memories() }.onSuccess { memories.clear(); memories.addAll(it) }.onFailure(::err) }
+    fun deleteMemory(m: Mem) = viewModelScope.launch(safeHandler) { runCatching { api.deleteMemory(m.id) }; memories.remove(m) }
+    fun clearMemories() = viewModelScope.launch(safeHandler) { runCatching { api.clearMemories() }.onFailure(::err); memories.clear() }
+    fun addMemory(t: String) = viewModelScope.launch(safeHandler) { runCatching { api.addMemory(t) }.onFailure(::err); loadMemories() }
 
     override fun onCleared() { recorder.cancel(); player.stop() }
 }

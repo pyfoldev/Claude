@@ -79,4 +79,4 @@ export const isOwnerEmail = (email) => config.ownerEmails.includes(email.toLower
 export const isAllowedEmail = (email) =>
   config.openRegistration || isOwnerEmail(email) || config.allowedEmails.includes(email.toLowerCase());
 
-export const SERVER_V = 18;
+export const SERVER_V = 19;

@@ -32,7 +32,7 @@ import { assertPublicUrl, safeFetch } from './safeurl.js';
 import { cleanEnv } from './envclean.js';
 import { saveMemory, searchMemories, forgetMemory } from './memory.js';
 
-const OUT_LIMIT = 3500;
+const OUT_LIMIT = 6000;
 const jobs = new Map();
 const SKIP = new Set(['node_modules', '.git', '.oa-snap', 'build', '.gradle', 'dist', '__pycache__', '.venv']);
 
@@ -367,9 +367,9 @@ async function runTool0(user, name, args, ctx) {
         if (AUDIO_EXT.test(p)) { ctx.onOutput?.('Расшифровываю аудио…'); const t = await transcribeFile(p); if (!t.text) return `Ошибка: ${t.error || 'речь не распознана'}`; raw = t.text; }
         else if (DOC_EXT.test(p)) { const d = extractText(p, p); if (!d?.text) return `Ошибка: ${d?.error || d?.note || 'не удалось извлечь текст'}`; raw = d.text; } else { const b = fs.readFileSync(p); if (b.subarray(0, 4000).includes(0)) return `Ошибка: бинарный файл неизвестного формата (${path.extname(p) || 'без расширения'}, ${b.length} Б)`; raw = b.toString('utf8'); }
         const lines = raw.split('\n');
-        const off = Math.max((args.offset || 1) - 1, 0), lim = args.limit || 250;
+        const off = Math.max((args.offset || 1) - 1, 0), lim = args.limit || 400;
         const body = lines.slice(off, off + lim).map((l, i) => `${off + i + 1}\t${l.slice(0, 2000)}`).join('\n');
-        return trunc(body, 8000) + (lines.length > off + lim ? `\n[... ещё ${lines.length - off - lim} строк]` : '');
+        return trunc(body, 12000) + (lines.length > off + lim ? `\n[... ещё ${lines.length - off - lim} строк]` : '');
       }
       case 'read_files': {
         const out = []; let used = 0;
@@ -378,12 +378,12 @@ async function runTool0(user, name, args, ctx) {
             const p = resolvePath(user, rel, ctx.cwd);
             if (!DOC_EXT.test(p) && fs.statSync(p).size > MAX_READ) throw new Error('файл слишком большой (>20 МБ)');
             const raw = DOC_EXT.test(p) ? (extractText(p, p)?.text || '') : fs.readFileSync(p, 'utf8');
-            const lines = raw.split('\n'); const lim = args.limit || 120;
+            const lines = raw.split('\n'); const lim = args.limit || 200;
             let body = lines.slice(0, lim).map((l, i) => `${i + 1}\t${l.slice(0, 600)}`).join('\n') + (lines.length > lim ? `\n[… ещё ${lines.length - lim} строк]` : '');
-            if (used + body.length > 12000) body = body.slice(0, Math.max(0, 12000 - used)) + '\n[… лимит вывода]';
+            if (used + body.length > 18000) body = body.slice(0, Math.max(0, 18000 - used)) + '\n[… лимит вывода]';
             used += body.length; out.push(`===== ${rel} =====\n${body}`);
           } catch (e) { out.push(`===== ${rel} =====\nОшибка: ${e.message}`); }
-          if (used >= 12000) break;
+          if (used >= 18000) break;
         }
         return out.join('\n\n') || 'Нет путей';
       }
