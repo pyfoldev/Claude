@@ -90,3 +90,23 @@ async def test_db_roundtrip(tmp_path):
         assert (await cur.fetchone())[0] == 1
     finally:
         await db.close()
+
+
+def test_join_risk_signals():
+    from bot.risk import estimate_account_ts, join_risk
+    now = 1_790_000_000
+    assert estimate_account_ts(1) < estimate_account_ts(5_000_000_000) < estimate_account_ts(8_500_000_000)
+    old = join_risk(150_000_000, now, name="Анна", username="anna", has_photo=True)
+    assert old.level == "low" and old.score == 0
+    spam = join_risk(9_000_000_000, now, name="USDT bonus t.me/x", username=None, has_photo=False)
+    assert spam.level == "high" and 0 < spam.score <= 100 and spam.reasons
+    assert join_risk(9_000_000_000, now, name="Bob", username="bob", is_premium=True).score < \
+        join_risk(9_000_000_000, now, name="Bob", username="bob").score
+
+
+def test_prometheus_text():
+    from bot.core import Metrics, prometheus_text
+    m = Metrics(); m.record(12.0); m.record(300.0, ok=False)
+    t = prometheus_text(m, {"Chats active": 7, "skip": "x"})
+    assert "chathelper_updates_total 2" in t and "chathelper_update_errors_total 1" in t
+    assert "chathelper_chats_active 7" in t and "skip" not in t

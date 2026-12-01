@@ -1262,6 +1262,9 @@ def render_image(code: str, seed: str, level: int = 0) -> bytes:
     return buf.getvalue()
 
 
+_PAGE_CACHE: dict = {}
+
+
 def build_app(db: Database, bot_token: str, on_pass) -> web.Application:
     app = web.Application()
     image_slots = asyncio.Semaphore(4)
@@ -1269,8 +1272,11 @@ def build_app(db: Database, bot_token: str, on_pass) -> web.Application:
     async def page(request: web.Request) -> web.StreamResponse:
         # к скрипту добавляем версию (по времени файла): клиенты Telegram держат старый captcha.js в кэше и после обновления бота
         # открывали капчу со старой, уже неверной логикой
-        html = (WEBAPP_DIR / "index.html").read_text(encoding="utf-8")
-        ver = str(int(max((WEBAPP_DIR / f).stat().st_mtime for f in ("captcha.js", "style.css", "index.html"))))
+        stamp = tuple((WEBAPP_DIR / f).stat().st_mtime_ns for f in ("captcha.js", "style.css", "index.html"))
+        if _PAGE_CACHE.get("stamp") != stamp:       # читаем и пересчитываем только когда файлы изменились
+            _PAGE_CACHE.update(stamp=stamp, html=(WEBAPP_DIR / "index.html").read_text(encoding="utf-8"),
+                               ver=str(int(max(stamp) / 1e9)))
+        html, ver = _PAGE_CACHE["html"], _PAGE_CACHE["ver"]
         html = html.replace('/webapp/captcha.js"', f'/webapp/captcha.js?v={ver}"').replace('/webapp/style.css"', f'/webapp/style.css?v={ver}"')
         resp = web.Response(text=html, content_type="text/html", charset="utf-8")
         resp.headers.update(PAGE_HEADERS)

@@ -1569,6 +1569,24 @@ class Metrics:
         return "\n".join(lines)
 
 
+def prometheus_text(m: "Metrics", extra: dict | None = None) -> str:
+    """Метрики в текстовом формате Prometheus (для /metrics)."""
+    rows = [
+        ("chathelper_uptime_seconds", "gauge", time.time() - m.started),
+        ("chathelper_updates_total", "counter", m.total),
+        ("chathelper_update_errors_total", "counter", m.errors),
+        ("chathelper_slow_updates_total", "counter", m.slow),
+        ("chathelper_updates_per_second", "gauge", m.rate()),
+        ("chathelper_update_latency_ms_p50", "gauge", m.percentile(.5)),
+        ("chathelper_update_latency_ms_p95", "gauge", m.percentile(.95)),
+        ("chathelper_update_latency_ms_p99", "gauge", m.percentile(.99)),
+    ]
+    for k, v in (extra or {}).items():
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            rows.append((f"chathelper_{re.sub(r'[^a-z0-9_]', '_', str(k).lower())}", "gauge", v))
+    return "".join(f"# TYPE {n} {t}\n{n} {v:g}\n" for n, t, v in rows)
+
+
 class MetricsMiddleware(BaseMiddleware):
     """Внешний слой на update: замеряет полное время обработки и считает ошибки."""
 

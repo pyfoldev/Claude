@@ -14,6 +14,7 @@
 
 import aiohttp
 import asyncio
+import hmac
 import logging
 import math
 import os
@@ -34,6 +35,7 @@ from bot.core import (
     CommandAliasMiddleware,
     EmojiSession,
     Metrics,
+    prometheus_text,
     MetricsMiddleware,
     Runtime,
     TranslateMiddleware,
@@ -423,6 +425,16 @@ async def main() -> bool:
                 return web.json_response({"ok": False, "reason": "db"}, status=503)
             return web.json_response({"ok": True, "db_ms": round((time.monotonic() - t0) * 1000, 1)})
         app.router.add_get("/healthz", healthz)
+
+        # /metrics для Prometheus: включается переменной METRICS_TOKEN (Authorization: Bearer …); без неё маршрута нет.
+        metrics_token = os.environ.get("METRICS_TOKEN", "")
+        if metrics_token:
+            async def metrics_endpoint(request: web.Request) -> web.Response:
+                got = request.headers.get("Authorization", "")
+                if not hmac.compare_digest(got.encode(), f"Bearer {metrics_token}".encode()):
+                    return web.Response(status=401, text="unauthorized")
+                return web.Response(text=prometheus_text(metrics), content_type="text/plain")
+            app.router.add_get("/metrics", metrics_endpoint)
         # my_chat_member (бота убрали из чата) и edited_message (защита от правок) нужны middleware, а не хендлерам
         allowed = sorted(set(dp.resolve_used_update_types()) | {"my_chat_member", "edited_message", "chat_member", "chat_join_request"})
         # Список команд в меню «/» у Telegram. Добавить команду: ещё один BotCommand(command="имя", description="текст")

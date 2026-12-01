@@ -176,6 +176,7 @@ def add_giveaway_routes(app: web.Application, db: Database, bot, bot_token: str)
 UID = web.RequestKey("uid", int)
 UINFO = web.RequestKey("uinfo", dict)
 PAGE_SIZE = 10
+ME_RANK_TTL = 45.0
 TEXT_KEYS = ("rules", "welcome")
 MAX_TEXT__panel_server = 2000
 CSP = ("default-src 'self'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data:; "
@@ -203,6 +204,7 @@ class PanelContext:
     trusted_proxy_ips: frozenset[str] = frozenset()
     _hits: dict = field(default_factory=dict)
     _bad: dict = field(default_factory=dict)
+    _me_ranks: dict = field(default_factory=dict)      # (чат, пользователь) -> (когда, ранг) — только для списка чатов
 
     def is_owner(self, uid: int) -> bool:
         return uid in self.owner_ids
@@ -324,9 +326,21 @@ def add_panel_routes(app: web.Application, ctx: PanelContext) -> None:
         chats = await db.list_chats(0, 500, active_only=True)
         sem = asyncio.Semaphore(8)
 
+        now = time.monotonic()
+
         async def one(c):
+            # Список чатов — только для показа: короткий кэш экономит до 500 запросов к Telegram на каждое открытие панели.
+            # Права на сами действия (chat_access) по-прежнему проверяются заново, без кэша.
+            key = (c["chat_id"], uid)
+            hit = ctx._me_ranks.get(key)
+            if hit and now - hit[0] < ME_RANK_TTL:
+                return c, hit[1]
             async with sem:
-                return c, await rank_in(c["chat_id"], uid)
+                rank = await rank_in(c["chat_id"], uid)
+            if len(ctx._me_ranks) > 20000:
+                ctx._me_ranks.clear()
+            ctx._me_ranks[key] = (now, rank)
+            return c, rank
         out = []
         for c, rank in await asyncio.gather(*(one(c) for c in chats)):
             if rank >= 1:
